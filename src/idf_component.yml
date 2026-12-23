@@ -1,0 +1,4 @@
+dependencies:
+  idf: ">=6.0"
+  espressif/mqtt: "*"
+  espressif/cjson: "^1.7"
