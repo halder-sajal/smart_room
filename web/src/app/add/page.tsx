@@ -146,8 +146,8 @@ function NewDevice({ initialRoom }: { initialRoom: number | null }) {
             const sel = e.id === effect;
             return (
               <button key={e.id} type="button" role="radio" aria-checked={sel} onClick={() => { setEffect(e.id); setName(null); }}
-                style={{ display: "flex", gap: 14, alignItems: "flex-start", padding: 16, borderRadius: 16, border: `2px solid ${sel ? "var(--blue)" : "var(--well)"}`, background: sel ? "rgba(31,111,178,.06)" : "var(--card)", textAlign: "left", transition: "border-color .2s, background .2s" }}>
-                <span style={{ width: 40, height: 40, flex: "0 0 auto", borderRadius: 12, display: "grid", placeItems: "center", background: sel ? "var(--blue)" : "var(--bg)", color: sel ? "#fff" : "var(--ink-2)", transition: "background .2s" }}>
+                style={{ display: "flex", gap: 14, alignItems: "flex-start", padding: 16, borderRadius: 16, border: `2px solid ${sel ? "var(--blue)" : "var(--well)"}`, background: sel ? "var(--blue-faint)" : "var(--card)", textAlign: "left", transition: "border-color .2s, background .2s" }}>
+                <span style={{ width: 40, height: 40, flex: "0 0 auto", borderRadius: 12, display: "grid", placeItems: "center", background: sel ? "var(--blue)" : "var(--bg)", color: sel ? "var(--on-blue)" : "var(--ink-2)", transition: "background .2s" }}>
                   <IconPath d={effectIcon[e.id]} />
                 </span>
                 <span>

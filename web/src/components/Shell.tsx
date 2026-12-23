@@ -4,7 +4,8 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useLive, useResource } from "@/lib/live";
 import type { BoardView } from "@/lib/api";
-import { IconChip, IconGear, IconHome, IconPulse, Logo } from "./Icons";
+import { useTheme } from "@/lib/theme";
+import { IconChip, IconGear, IconHome, IconMoon, IconPulse, IconSun, Logo } from "./Icons";
 
 const links = [
   { href: "/", label: "Rooms", icon: IconHome, match: ["/", "/room", "/device", "/add"] },
@@ -20,14 +21,21 @@ export function Shell({ children }: { children: React.ReactNode }) {
   const adopted = boards.data?.filter((b) => b.adopted) ?? [];
   const online = adopted.filter((b) => b.online).length;
   const fresh = boards.data?.filter((b) => !b.adopted && b.online).length ?? 0;
+  const theme = useTheme();
 
   return (
     <div className="shell">
       <nav className="nav" aria-label="Main">
-        <Link href="/" className="brand">
-          <Logo />
-          MiniClimate
-        </Link>
+        <div className="brand-row">
+          <Link href="/" className="brand">
+            <Logo />
+            MiniClimate
+          </Link>
+          <button type="button" className="theme-btn" onClick={() => theme.setPref(theme.dark ? "light" : "dark")}
+            aria-label={theme.dark ? "Switch to light mode" : "Switch to dark mode"} title={theme.dark ? "Light mode" : "Dark mode"}>
+            {theme.dark ? <IconSun /> : <IconMoon />}
+          </button>
+        </div>
         {links.map((l) => {
           const Icon = l.icon;
           const here = l.match.includes(path);
@@ -36,7 +44,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
               <Icon />
               {l.label}
               {l.href === "/boards" && fresh > 0 && (
-                <span className="num" style={{ marginLeft: "auto", minWidth: 22, height: 22, borderRadius: 11, background: "var(--blue)", color: "#fff", fontSize: 13, display: "grid", placeItems: "center" }} aria-label={`${fresh} new`}>
+                <span className="num" style={{ marginLeft: "auto", minWidth: 22, height: 22, borderRadius: 11, background: "var(--blue)", color: "var(--on-blue)", fontSize: 13, display: "grid", placeItems: "center" }} aria-label={`${fresh} new`}>
                   {fresh}
                 </span>
               )}

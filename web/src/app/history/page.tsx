@@ -13,7 +13,7 @@ import { IconDownload } from "@/components/Icons";
 
 const RANGES = { "24h": 86400, "7d": 7 * 86400, "30d": 30 * 86400 } as const;
 type Range = keyof typeof RANGES;
-const COLORS = ["#1F6FB2", "#B5651D", "#2F8576", "#7A6FA8", "#9A4A6A", "#5B6B2F"];
+const COLORS = ["var(--s1)", "var(--s2)", "var(--s3)", "var(--s4)", "var(--s5)", "var(--s6)"];
 type Kind = "all" | "send" | "board" | "change" | "note";
 
 export default function History() {
@@ -140,7 +140,7 @@ export default function History() {
               const h = (d.hours / maxH) * 160;
               return (
                 <g key={i}>
-                  <rect className="grow" x={18 + i * 84} y={190 - h} width={56} height={Math.max(2, h)} rx={8} fill={d.today ? "#8DB6DA" : "var(--blue)"} />
+                  <rect className="grow" x={18 + i * 84} y={190 - h} width={56} height={Math.max(2, h)} rx={8} fill={d.today ? "var(--blue-pale)" : "var(--blue)"} />
                   <text x={46 + i * 84} y={182 - h} fontSize="15" fontWeight="600" fill="var(--ink)" textAnchor="middle">{d.hours < 0.05 ? "0" : d.hours.toFixed(1)} h</text>
                   <text x={46 + i * 84} y={214} fontSize="13" fill="var(--muted)" textAnchor="middle">{d.label}</text>
                 </g>

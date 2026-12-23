@@ -7,6 +7,8 @@ import { duration } from "@/lib/format";
 import { useAction, useToast } from "@/components/Toast";
 import { Switch } from "@/components/Controls";
 import { IconDownload } from "@/components/Icons";
+import { Segmented } from "@/components/Controls";
+import { useTheme, type ThemePref } from "@/lib/theme";
 
 type Stats = { schema_version: number; rows: Record<string, number>; bytes: number };
 
@@ -24,6 +26,7 @@ export default function Settings() {
   const fan = c?.fan.speed_c ?? [];
   const opts = status?.options;
   const comfort = c?.comfort;
+  const theme = useTheme();
 
   const defs: { key: keyof Options | "enabled"; name: string; text: string }[] = [
     { key: "enabled", name: "Auto control", text: "Turn ACs and fans on and off to hold each room at its target. Starts off after every restart. Manual buttons always work." },
@@ -93,6 +96,18 @@ export default function Settings() {
               </dl>
             </div>
           ))}
+        </div>
+      </section>
+
+      <section aria-labelledby="h-look" className="stack">
+        <h2 id="h-look" className="h2">Appearance</h2>
+        <div className="card row between" style={{ padding: "22px 24px", gap: 16 }}>
+          <div>
+            <div style={{ fontSize: 17, fontWeight: 600 }}>Theme</div>
+            <p className="hint" style={{ marginTop: 4, fontSize: 15 }}>System follows this device's light or dark setting. Saved in this browser.</p>
+          </div>
+          <Segmented<ThemePref> label="Theme" value={theme.pref} onChange={theme.setPref}
+            options={[{ value: "system", label: "System" }, { value: "light", label: "Light" }, { value: "dark", label: "Dark" }]} />
         </div>
       </section>
 

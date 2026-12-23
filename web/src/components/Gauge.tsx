@@ -31,7 +31,7 @@ export function Gauge({ temp, target, band, trail, tone, big, note }: {
           trail.map((t, i) => (
             <div key={i} style={{ position: "absolute", top: mid - 3, width: 6, height: 6, marginLeft: -3, borderRadius: "50%", background: color, opacity: 0.12 + (i * 0.4) / Math.max(1, trail.length), left: pct(t), transition: "left .9s var(--ease)" }} />
           ))}
-        <div style={{ position: "absolute", top: mid - ring / 2, width: ring, height: ring, marginLeft: -ring / 2, borderRadius: "50%", background: "#fff", border: `${big ? 5 : 4}px solid ${color}`, left: pct(temp ?? target), transition: "left .9s var(--ease), border-color .3s" }} />
+        <div style={{ position: "absolute", top: mid - ring / 2, width: ring, height: ring, marginLeft: -ring / 2, borderRadius: "50%", background: "var(--card)", border: `${big ? 5 : 4}px solid ${color}`, left: pct(temp ?? target), transition: "left .9s var(--ease), border-color .3s" }} />
       </div>
       <div className="tab" style={{ display: "flex", justifyContent: "space-between", gap: 8, fontSize: big ? 13 : 12, color: "var(--muted)" }}>
         <span>{lo}°</span>

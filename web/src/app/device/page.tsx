@@ -156,7 +156,7 @@ function Teach({ dev, slot, board, timeout, onChanged, onDone }: { dev: Device; 
       <ol aria-label="Steps" style={{ listStyle: "none", margin: 0, padding: 0, display: "flex", gap: 8, alignSelf: "stretch" }}>
         {steps.map((s, i) => (
           <li key={s} style={{ flex: 1, display: "flex", flexDirection: "column", gap: 8, fontSize: 14, fontWeight: 500, color: at >= i ? "var(--ink)" : "var(--muted)" }}>
-            <span style={{ height: 4, borderRadius: 2, background: at > i || (cmd && step === "ready") ? "var(--blue)" : at === i ? "#8DB6DA" : "var(--well)", transition: "background .4s" }} />
+            <span style={{ height: 4, borderRadius: 2, background: at > i || (cmd && step === "ready") ? "var(--blue)" : at === i ? "var(--blue-pale)" : "var(--well)", transition: "background .4s" }} />
             {s}
           </li>
         ))}
@@ -178,7 +178,7 @@ function Teach({ dev, slot, board, timeout, onChanged, onDone }: { dev: Device; 
           <div style={{ position: "relative", width: 168, height: 168, display: "grid", placeItems: "center" }}>
             <span className="ring" style={{ position: "absolute", inset: 0, borderRadius: "50%", border: "3px solid var(--blue)" }} />
             <span className="ring" style={{ position: "absolute", inset: 0, borderRadius: "50%", border: "3px solid var(--blue)", animationDelay: ".6s" }} />
-            <span className="num" style={{ width: 104, height: 104, borderRadius: "50%", background: "var(--blue)", display: "grid", placeItems: "center", fontSize: 44, color: "#fff" }}>{secs}</span>
+            <span className="num" style={{ width: 104, height: 104, borderRadius: "50%", background: "var(--blue)", display: "grid", placeItems: "center", fontSize: 44, color: "var(--on-blue)" }}>{secs}</span>
           </div>
           <h2 className="h2" style={{ fontSize: 26 }}>Press {name} on the remote now</h2>
           <p style={{ color: "var(--ink-2)" }}>The {board} board's light is blinking while it listens.</p>
@@ -188,7 +188,7 @@ function Teach({ dev, slot, board, timeout, onChanged, onDone }: { dev: Device; 
 
       {step === "captured" && learned && (
         <>
-          <div className="pop" style={{ width: 84, height: 84, borderRadius: "50%", background: "var(--ok)", display: "grid", placeItems: "center", color: "#fff" }}><IconCheck /></div>
+          <div className="pop" style={{ width: 84, height: 84, borderRadius: "50%", background: "var(--ok)", display: "grid", placeItems: "center", color: "var(--on-blue)" }}><IconCheck /></div>
           <h2 className="h2" style={{ fontSize: 26 }}>Got it: a {learned.symbols}-pulse signal</h2>
           <Wave seed={learned.frame} n={learned.symbols} />
           <p style={{ lineHeight: 1.5, color: "var(--ink-2)", maxWidth: "46ch" }}>Send it once and check that the {dev.name} reacts. If it doesn't, teach it again closer to the board.</p>
@@ -202,7 +202,7 @@ function Teach({ dev, slot, board, timeout, onChanged, onDone }: { dev: Device; 
 
       {step === "ready" && cmd && (
         <>
-          <div className="pop" style={{ width: 84, height: 84, borderRadius: "50%", background: "var(--blue)", display: "grid", placeItems: "center", color: "#fff" }}><IconCheck /></div>
+          <div className="pop" style={{ width: 84, height: 84, borderRadius: "50%", background: "var(--blue)", display: "grid", placeItems: "center", color: "var(--on-blue)" }}><IconCheck /></div>
           <h2 className="h2" style={{ fontSize: 26 }}>{name} is learned</h2>
           <RolePicker dev={dev} cmd={cmd} onChanged={onChanged} />
           <div className="row" style={{ justifyContent: "center" }}>

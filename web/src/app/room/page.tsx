@@ -190,7 +190,7 @@ function RoomHistory({ range, setRange, samples, sends, devs, views, now, span }
         <div className="row" style={{ gap: 20, padding: "6px 0 4px 44px", fontSize: 14, color: "var(--ink-2)" }}>
           <span className="row" style={{ gap: 8 }}><span style={{ width: 18, height: 3, background: "var(--ink)", borderRadius: 2 }} />Room</span>
           <span className="row" style={{ gap: 8 }}><span style={{ width: 18, borderTop: "2px dashed var(--ink)" }} />Target</span>
-          {units.length > 0 && <span className="row" style={{ gap: 8 }}><span style={{ width: 14, height: 14, background: "rgba(31,111,178,.18)", borderRadius: 3 }} />{units.map((u) => u.name).join(" or ")} running</span>}
+          {units.length > 0 && <span className="row" style={{ gap: 8 }}><span style={{ width: 14, height: 14, background: "var(--span-strong)", borderRadius: 3 }} />{units.map((u) => u.name).join(" or ")} running</span>}
         </div>
       </div>
     </section>
@@ -256,7 +256,7 @@ function DeviceCard({ dev, view, auto, roomOn, locked, coordinate, after, onFire
               return (
                 <button key={c.label} aria-pressed={sel} disabled={blocked} onClick={() => fire(c.label, lvl ? `speed ${lvl}` : "Off")}
                   className={busy === c.label ? "btn busy" : "btn"}
-                  style={{ flex: 1, minHeight: 56, borderRadius: 14, fontSize: 16, background: sel ? "var(--blue)" : "var(--panel)", color: sel ? "#fff" : "var(--ink)", borderColor: sel ? "var(--blue)" : "var(--border)" }}>
+                  style={{ flex: 1, minHeight: 56, borderRadius: 14, fontSize: 16, background: sel ? "var(--blue)" : "var(--panel)", color: sel ? "var(--on-blue)" : "var(--ink)", borderColor: sel ? "var(--blue)" : "var(--border)" }}>
                   {name}
                 </button>
               );

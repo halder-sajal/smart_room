@@ -126,7 +126,7 @@ export default function Overview() {
         </ol>
         <Link href="/history" style={{ fontWeight: 500 }}>Open full history</Link>
       </aside>
-      <style>{`.room-row{transition:background .2s}.room-row:hover{background:#fff}.tick{animation:tick .6s ease-out}@keyframes tick{from{color:var(--blue)}}`}</style>
+      <style>{`.room-row{transition:background .2s}.room-row:hover{background:var(--card)}.tick{animation:tick .6s ease-out}@keyframes tick{from{color:var(--blue)}}`}</style>
     </div>
   );
 }

@@ -66,7 +66,7 @@ function NewBoard({ b }: { b: BoardView }) {
   const info = b.info as Record<string, unknown>;
   return (
     <form className="card arrive" aria-label="New board" onSubmit={(e) => { e.preventDefault(); run("adopt", async () => { await post(`/api/boards/${b.id}/adopt`, { name: name.trim() }); say(`${name.trim()} board added`); }); }}
-      style={{ display: "flex", flexWrap: "wrap", alignItems: "flex-end", gap: "20px 24px", padding: "24px 28px", border: "2px solid var(--blue)", boxShadow: "0 14px 40px rgba(31,111,178,.14)" }}>
+      style={{ display: "flex", flexWrap: "wrap", alignItems: "flex-end", gap: "20px 24px", padding: "24px 28px", border: "2px solid var(--blue)", boxShadow: "var(--glow)" }}>
       <div style={{ flex: "1 1 240px", alignSelf: "center" }}>
         <h2 className="h3" style={{ fontSize: 20 }}>New board found</h2>
         <p style={{ marginTop: 4, fontSize: 15, color: "var(--ink-2)" }}>

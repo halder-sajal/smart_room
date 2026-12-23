@@ -79,7 +79,7 @@ export function TimeChart({ series, spans = [], from, to, reference, height = 26
         }}
         onPointerLeave={() => setHover(null)}>
         {spans.map((s, i) => (
-          <rect key={i} x={x(Math.max(from, s.from))} y={0} width={Math.max(3, x(Math.min(to, s.to)) - x(Math.max(from, s.from)))} height={plotH} fill="rgba(31,111,178,.10)" />
+          <rect key={i} x={x(Math.max(from, s.from))} y={0} width={Math.max(3, x(Math.min(to, s.to)) - x(Math.max(from, s.from)))} height={plotH} fill="var(--span)" />
         ))}
         {grid.map((v) => (
           <g key={v}>
@@ -99,7 +99,7 @@ export function TimeChart({ series, spans = [], from, to, reference, height = 26
         {hover !== null && <line x1={hover} x2={hover} y1={0} y2={plotH} stroke="var(--ink-2)" strokeWidth={1} opacity={0.4} />}
       </svg>
       {at !== null && readout.some((r) => r.v !== null) && (
-        <div style={{ position: "absolute", top: 4, left: `${(hover! / W) * 100}%`, transform: hover! > W * 0.7 ? "translateX(calc(-100% - 12px))" : "translateX(12px)", background: "var(--ink)", color: "#fff", borderRadius: 10, padding: "8px 12px", fontSize: 13, pointerEvents: "none", whiteSpace: "nowrap" }}>
+        <div style={{ position: "absolute", top: 4, left: `${(hover! / W) * 100}%`, transform: hover! > W * 0.7 ? "translateX(calc(-100% - 12px))" : "translateX(12px)", background: "var(--ink)", color: "var(--bg)", borderRadius: 10, padding: "8px 12px", fontSize: 13, pointerEvents: "none", whiteSpace: "nowrap" }}>
           <div style={{ opacity: 0.75 }}>{new Date(at).toLocaleString(undefined, { weekday: "short", hour: "2-digit", minute: "2-digit" })}</div>
           {readout.filter((r) => r.v !== null).map((r) => (
             <div key={r.name} className="row" style={{ gap: 6, flexWrap: "nowrap" }}>

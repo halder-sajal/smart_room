@@ -13,6 +13,8 @@ export const IconBack = ({ size = 16 }: P) => svg(<path d="M15 18l-6-6 6-6" />, 
 export const IconDownload = ({ size = 16 }: P) => svg(<path d="M12 3v12M7 10l5 5 5-5M4 21h16" />, size, 2.2);
 export const IconCheck = ({ size = 40 }: P) => svg(<path d="M5 12.5l4.5 4.5L19 7.5" />, size, 3);
 export const IconRemote = ({ size = 72 }: P) => svg(<><rect x="7" y="2" width="10" height="20" rx="3" /><circle cx="12" cy="7" r="1.6" /><path d="M10 12h4M10 15h4M10 18h4" /></>, size, 1.6);
+export const IconSun = ({ size = 18 }: P) => svg(<><circle cx="12" cy="12" r="4" /><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4" /></>, size);
+export const IconMoon = ({ size = 18 }: P) => svg(<path d="M20.5 14.5A8.5 8.5 0 0 1 9.5 3.5a8.5 8.5 0 1 0 11 11z" />, size);
 export const IconPlus = ({ size = 16 }: P) => svg(<path d="M12 5v14M5 12h14" />, size, 2.2);
 
 export const effectIcon: Record<string, string> = {
@@ -26,9 +28,9 @@ export const IconPath = ({ d, size = 20 }: { d: string; size?: number }) => svg(
 export function Logo() {
   return (
     <svg width="26" height="26" viewBox="0 0 26 26" aria-hidden="true">
-      <circle cx="13" cy="13" r="11" fill="none" stroke="#1B2326" strokeWidth="2" />
-      <path d="M6 15h14" stroke="#1F6FB2" strokeWidth="2.5" strokeLinecap="round" />
-      <circle cx="16" cy="15" r="3" fill="#1F6FB2" />
+      <circle cx="13" cy="13" r="11" fill="none" stroke="var(--ink)" strokeWidth="2" />
+      <path d="M6 15h14" stroke="var(--blue)" strokeWidth="2.5" strokeLinecap="round" />
+      <circle cx="16" cy="15" r="3" fill="var(--blue)" />
     </svg>
   );
 }
