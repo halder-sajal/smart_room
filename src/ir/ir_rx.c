@@ -37,13 +37,10 @@ esp_err_t ir_rx_init(int gpio_num) {
     rmt_rx_channel_config_t rx_chan_config = {
         .clk_src = RMT_CLK_SRC_DEFAULT,
         .resolution_hz = 1000000, // 1 tick = 1us
-        // 96 was sized around the original ESP32-C3's tight RMT limit
-        // (2 RX-capable channels, 48 words each - 128 asked for 3 and
-        // failed outright on every boot). Not the real target's
-        // constraint anymore, but RX's interrupt-refill path has been
-        // capturing full real AC signals (220+ symbols) correctly, so
-        // unlike TX this one isn't broken - left as-is rather than
-        // changing something that already works.
+        // ESP32-C3 TRM ch. 33: RX channels 2-3 each own one 48-word block,
+        // and RX channel m may use at most (2 - m) blocks. 96 takes both RX
+        // blocks (the maximum). Longer frames still arrive whole: RX wrap
+        // (ping-pong) mode copies them into s_rx_buf as they come in.
         .mem_block_symbols = 96,
         .gpio_num = gpio_num,
         // The VS1838B is active-low (output pulls to 0 during an actual

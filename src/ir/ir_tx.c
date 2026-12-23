@@ -22,20 +22,17 @@ esp_err_t ir_tx_init(int gpio_num) {
         .clk_src = RMT_CLK_SRC_DEFAULT,
         .resolution_hz = 1000000, // 1 tick = 1us, matches ir_rx's capture resolution
 #if SOC_RMT_SUPPORT_DMA
-        // The real target (ESP32-S3) supports RMT DMA - using it
-        // instead of the no-DMA interrupt-refill path, since a long
-        // (220+ symbol) real AC transmission was confirmed hanging
-        // (rmt_tx_wait_all_done: "flush timeout", every time) without
-        // it.
+        // Chips with RMT DMA (e.g. ESP32-S3, the reference project). Not
+        // the C3: this branch is kept only so the file builds there too.
         .mem_block_symbols = 128,
         .flags.with_dma = true,
 #else
-        // The secondary ESP32-C3 env's RMT has no DMA support at all
-        // (rmt_new_tx_channel fails outright with ESP_ERR_NOT_SUPPORTED
-        // if with_dma is set here, confirmed on real C3 hardware) and
-        // only 48 words/channel - 96 was sized around that tight limit
-        // (2 TX channels sharing it) when the C3 was still the primary
-        // target.
+        // ESP32-C3 (this board): no RMT DMA. TX channels 0-1 each own one
+        // 48-word block; 96 takes both, leaving channel 1 unusable, which
+        // is fine with a single emitter. Frames longer than 96 symbols are
+        // refilled from the ISR in wrap mode (TRM 33.3.4.2), and
+        // CONFIG_RMT_TX_ISR_CACHE_SAFE keeps that refill running during
+        // flash writes.
         .mem_block_symbols = 96,
         .flags.with_dma = false,
 #endif
