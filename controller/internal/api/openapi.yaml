@@ -271,6 +271,7 @@ paths:
     post:
       tags: [rooms]
       operationId: setRoomEnabled
+      description: Pausing a room stops automatic control there. Its manual controls keep working; use manual_locked to block them.
       requestBody: { $ref: "#/components/requestBodies/Enabled" }
       responses:
         "200": { $ref: "#/components/responses/Room" }

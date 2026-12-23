@@ -1076,8 +1076,11 @@ func (m *Model) DeleteDevice(id int) error {
 	})
 }
 
+// manualAllowed gates the manual controls. Pausing a room only stops
+// automatic control there, so a paused room's buttons still work; the manual
+// lock and a disabled device block them.
 func manualAllowed(r *home.Room, dev *home.Device) error {
-	if r.ManualLocked || !r.Enabled || !dev.Enabled {
+	if r.ManualLocked || !dev.Enabled {
 		return userErr("Manual controls locked or paused")
 	}
 	return nil

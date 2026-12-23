@@ -374,6 +374,18 @@ func TestCommands(t *testing.T) {
 		t.Fatalf("estimate after manual on: %+v", v)
 	}
 
+	must[RoomView](t)(m.SetRoomEnabled(room.ID, false))
+	if err := m.Fire(ac.ID, "off"); err != nil {
+		t.Fatalf("manual send in a paused room: %v", err)
+	}
+	if v := m.Status().Devices[0]; v.AssumedOn {
+		t.Fatalf("estimate after manual off in a paused room: %+v", v)
+	}
+	must[RoomView](t)(m.SetRoomEnabled(room.ID, true))
+	must[home.Device](t)(m.SetDeviceEnabled(ac.ID, false))
+	userError(t, m.Fire(ac.ID, "on"), "Manual controls locked or paused")
+	must[home.Device](t)(m.SetDeviceEnabled(ac.ID, true))
+
 	must[RoomView](t)(m.SetManualLock(room.ID, true))
 	userError(t, m.Fire(ac.ID, "on"), "Manual controls locked or paused")
 	_, err = m.Learn(context.Background(), ac.ID, "x")

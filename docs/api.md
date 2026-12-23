@@ -13,7 +13,7 @@ Everything is JSON under `/api/`. Send POST bodies with `Content-Type: applicati
 
 Errors come back as `{"error": "<message for the user>"}`:
 
-- **400**: the request was rejected (validation, locked or paused room, IR board offline, a failed manual send).
+- **400**: the request was rejected (validation, manual-locked room or disabled device, IR board offline, a failed manual send).
 - **503**: a board timed out, the broker is down, or storage failed.
 - **404**: no such route.
 
@@ -81,7 +81,8 @@ If the client closes the request (for example, the user cancels the dialog), the
 
 ### Manual controls
 
-These calls fail with "Manual controls locked or paused" when the room is manual-locked, or the room or device is paused:
+These calls fail with "Manual controls locked or paused" when the room is manual-locked or the device is disabled.
+Pausing a room (`enabled: false`) stops only automatic control there, so its manual controls still work:
 
 - fire
 - learn
