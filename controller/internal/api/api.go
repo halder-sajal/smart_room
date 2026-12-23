@@ -194,6 +194,7 @@ func (s *Server) routes() {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "Unknown resource"})
 	})
 	s.handle("GET /api/health", func(*http.Request, body) (any, error) { return ok, nil })
+	s.historyRoutes()
 
 	// control
 	s.handle("GET /api/control/enabled", func(*http.Request, body) (any, error) {

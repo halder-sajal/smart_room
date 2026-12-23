@@ -24,7 +24,7 @@ func learningFixture(t *testing.T) (string, *home.Data, *Controller, StateOf, *[
 
 func TestLearningRoundTrip(t *testing.T) {
 	path, data, c, stateOf, logs := learningFixture(t)
-	st := LoadLearning(path, data, stateOf, func(m string) { *logs = append(*logs, m) })
+	st := LoadLearning(LearningFile{path}, data, stateOf, func(m string) { *logs = append(*logs, m) })
 	expect(t, len(*logs) == 0, "no file is not an error: %v", *logs)
 	s := c.State(&data.Devices[0])
 	s.Learned = Learned{Cycles: 3, Rate: 5.5, Coast: .2, RunS: 900, RestS: 1200, Rebound: 2}
@@ -43,20 +43,20 @@ func TestLearningRoundTrip(t *testing.T) {
 	// A new controller reloads only into the matching identity.
 	_, _, c2, _, _ := learningFixture(t)
 	stateOf2 := func(d *home.Device, f func(*State)) { f(c2.State(d)) }
-	LoadLearning(path, data, stateOf2, func(string) {})
+	LoadLearning(LearningFile{path}, data, stateOf2, func(string) {})
 	expect(t, c2.State(&data.Devices[0]).Learned == s.Learned, "reloaded %+v", c2.State(&data.Devices[0]).Learned)
 	expect(t, c2.State(&data.Devices[1]).Cycles == 0, "heater untouched")
 
 	// A reset bumps the generation, so the old row no longer matches.
 	data.Devices[0].Generation = 1
 	_, _, c3, _, _ := learningFixture(t)
-	LoadLearning(path, data, func(d *home.Device, f func(*State)) { f(c3.State(d)) }, func(string) {})
+	LoadLearning(LearningFile{path}, data, func(d *home.Device, f func(*State)) { f(c3.State(d)) }, func(string) {})
 	expect(t, c3.State(&data.Devices[0]).Cycles == 0, "generation change ignores old row")
 }
 
 func TestLearningWriteInterval(t *testing.T) {
 	path, data, c, stateOf, _ := learningFixture(t)
-	st := LoadLearning(path, data, stateOf, func(string) {})
+	st := LoadLearning(LearningFile{path}, data, stateOf, func(string) {})
 	s := c.State(&data.Devices[0])
 	s.Cycles = 1
 	st.Update(data, stateOf, 100, false)
@@ -75,7 +75,7 @@ func TestLearningWriteInterval(t *testing.T) {
 
 func TestLearningSkipsProvisionalCooling(t *testing.T) {
 	path, data, c, stateOf, _ := learningFixture(t)
-	st := LoadLearning(path, data, stateOf, func(string) {})
+	st := LoadLearning(LearningFile{path}, data, stateOf, func(string) {})
 	s := c.State(&data.Devices[0])
 	s.Cycles = 1
 	st.Update(data, stateOf, 0, true)
@@ -91,7 +91,7 @@ func TestLearningRejectsBadRows(t *testing.T) {
 	os.WriteFile(path, []byte(`{"version":1,"rows":{
 		"2/cools/0":[2.5,5,0.2,900,1200,2],
 		"3/heats/0":[2,99,0.2,900,1200,2]}}`), 0o644)
-	LoadLearning(path, data, stateOf, func(m string) { *logs = append(*logs, m) })
+	LoadLearning(LearningFile{path}, data, stateOf, func(m string) { *logs = append(*logs, m) })
 	expect(t, c.State(&data.Devices[0]).Cycles == 0, "fractional cycles rejected")
 	expect(t, c.State(&data.Devices[1]).Cycles == 0, "rate above limit rejected")
 	expect(t, len(*logs) == 0, "bad rows are skipped silently")
@@ -99,7 +99,7 @@ func TestLearningRejectsBadRows(t *testing.T) {
 	for _, bad := range []string{`{"version":2,"rows":{}}`, `not json`, `{"version":1}`} {
 		os.WriteFile(path, []byte(bad), 0o644)
 		*logs = nil
-		LoadLearning(path, data, stateOf, func(m string) { *logs = append(*logs, m) })
+		LoadLearning(LearningFile{path}, data, stateOf, func(m string) { *logs = append(*logs, m) })
 		expect(t, len(*logs) == 1 && (*logs)[0] == "Learning unavailable · using defaults", "bad file %q: %v", bad, *logs)
 	}
 }
@@ -107,7 +107,7 @@ func TestLearningRejectsBadRows(t *testing.T) {
 func TestLearningWriteFailureIsLogged(t *testing.T) {
 	_, data, c, stateOf, _ := learningFixture(t)
 	var logs []string
-	st := LoadLearning(filepath.Join(t.TempDir(), "missing-dir", "learning.json"), data, stateOf,
+	st := LoadLearning(LearningFile{filepath.Join(t.TempDir(), "missing-dir", "learning.json")}, data, stateOf,
 		func(m string) { logs = append(logs, m) })
 	c.State(&data.Devices[0]).Cycles = 1
 	st.Update(data, stateOf, 0, false)

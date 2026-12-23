@@ -49,6 +49,7 @@ type board struct {
 	telemetry   map[string]any
 	telemetryAt time.Time
 	seen        time.Time
+	recorded    bool // the current online state was given to the recorder
 }
 
 // Status is a board as reported to the API.
@@ -66,11 +67,12 @@ type Bridge struct {
 	now    func() time.Time
 	log    func(string)
 
-	mu      sync.Mutex
-	boards  map[string]*board
-	pending map[string]*pending
-	sendMu  map[string]*sync.Mutex
-	lastTX  map[string]time.Time
+	mu       sync.Mutex
+	recorder Recorder
+	boards   map[string]*board
+	pending  map[string]*pending
+	sendMu   map[string]*sync.Mutex
+	lastTX   map[string]time.Time
 }
 
 func New(client Client, log func(string)) *Bridge {
@@ -97,7 +99,13 @@ func (b *Bridge) Handle(topic string, payload []byte) {
 		}
 	}
 	b.mu.Lock()
-	defer b.mu.Unlock()
+	var after func()
+	defer func() {
+		b.mu.Unlock()
+		if after != nil {
+			after() // record outside the lock
+		}
+	}()
 	if leaf == "evt/ack" || leaf == "evt/learned" {
 		rid, _ := body["id"].(string)
 		if p := b.pending[rid]; p != nil {
@@ -116,7 +124,10 @@ func (b *Bridge) Handle(topic string, payload []byte) {
 		bd = &board{info: Info{}}
 		b.boards[id] = bd
 	}
-	bd.seen = b.now()
+	now := b.now()
+	bd.seen = now
+	was := bd.online
+	rec := b.recorder
 	switch leaf {
 	case "status":
 		bd.online = string(payload) == "online"
@@ -128,8 +139,34 @@ func (b *Bridge) Handle(topic string, payload []byte) {
 	case "telemetry":
 		bd.online = true // only a live board publishes telemetry
 		bd.telemetry = body
-		bd.telemetryAt = b.now()
+		bd.telemetryAt = now
 	}
+	if rec == nil {
+		return
+	}
+	online, changed := bd.online, bd.online != was || !bd.recorded
+	bd.recorded = true
+	after = func() {
+		if changed {
+			rec.BoardStatus(now, id, online)
+		}
+		if leaf == "telemetry" {
+			rec.Telemetry(now, id, body)
+		}
+	}
+}
+
+// Recorder receives raw board history (the store implements it).
+type Recorder interface {
+	Telemetry(at time.Time, board string, body map[string]any)
+	BoardStatus(at time.Time, board string, online bool)
+}
+
+// SetRecorder starts recording telemetry and online/offline transitions.
+func (b *Bridge) SetRecorder(r Recorder) {
+	b.mu.Lock()
+	b.recorder = r
+	b.mu.Unlock()
 }
 
 // ConnectionLost forgets that boards are online until they report again.

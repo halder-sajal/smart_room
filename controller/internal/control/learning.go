@@ -2,6 +2,7 @@ package control
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -33,86 +34,58 @@ func (l Learned) row() []float64 {
 	return []float64{float64(l.Cycles), l.Rate, l.Coast, l.RunS, l.RestS, l.Rebound}
 }
 
-type learningFile struct {
-	Version int                        `json:"version"`
-	Rows    map[string]json.RawMessage `json:"rows"`
+// LearningBackend persists rows of [cycles, rate, coast, run_s, rest_s, rebound]
+// keyed by Identity. Load returns an error wrapping os.ErrNotExist when nothing
+// was ever saved.
+type LearningBackend interface {
+	LoadLearning() (map[string][]float64, error)
+	SaveLearning(rows map[string][]float64) error
 }
 
 // StateOf returns the state for a device, taking whatever lock guards it.
 type StateOf func(d *home.Device, f func(s *State))
 
 type LearningStore struct {
-	path      string
+	backend   LearningBackend
 	log       func(string)
 	nextWrite float64
 	previous  map[string][]float64
 }
 
 // LoadLearning restores saved summaries into the states of the given devices.
-func LoadLearning(path string, data *home.Data, stateOf StateOf, log func(string)) *LearningStore {
-	st := &LearningStore{path: path, log: log, previous: map[string][]float64{}}
-	if err := st.load(data, stateOf); err != nil {
-		if _, statErr := os.Stat(path); statErr == nil {
+func LoadLearning(backend LearningBackend, data *home.Data, stateOf StateOf, log func(string)) *LearningStore {
+	st := &LearningStore{backend: backend, log: log, previous: map[string][]float64{}}
+	rows, err := backend.LoadLearning()
+	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
 			log("Learning unavailable · using defaults")
+		}
+	} else {
+		for i := range data.Devices {
+			d := &data.Devices[i]
+			if l, ok := parseRow(rows[Identity(d)]); ok {
+				stateOf(d, func(s *State) { s.Learned = l })
+			}
 		}
 	}
 	st.previous = st.snapshot(data, stateOf)
 	return st
 }
 
-func parseRow(raw json.RawMessage) (Learned, bool) {
-	var vals []any
-	if json.Unmarshal(raw, &vals) != nil || len(vals) != len(learnLimits) {
+func parseRow(nums []float64) (Learned, bool) {
+	if len(nums) != len(learnLimits) {
 		return Learned{}, false
 	}
-	nums := make([]float64, len(vals))
-	for i, v := range vals {
-		f, ok := v.(float64)
-		if !ok || f < 0 || f > learnLimits[i] {
+	for i, f := range nums {
+		if !(f >= 0 && f <= learnLimits[i]) { // also rejects NaN
 			return Learned{}, false
 		}
-		nums[i] = f
 	}
 	// cycles must be an integer, as in the Python store.
 	if nums[0] != float64(int(nums[0])) {
 		return Learned{}, false
 	}
 	return Learned{Cycles: int(nums[0]), Rate: nums[1], Coast: nums[2], RunS: nums[3], RestS: nums[4], Rebound: nums[5]}, true
-}
-
-func (st *LearningStore) load(data *home.Data, stateOf StateOf) error {
-	f, err := os.Open(st.path)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	b, err := io.ReadAll(io.LimitReader(f, learningMaxBytes+1))
-	if err != nil {
-		return err
-	}
-	if len(b) > learningMaxBytes {
-		return fmt.Errorf("learning file too large")
-	}
-	var payload learningFile
-	if err := json.Unmarshal(b, &payload); err != nil {
-		return err
-	}
-	if payload.Version != learningVersion || payload.Rows == nil {
-		return fmt.Errorf("unsupported learning file")
-	}
-	for i := range data.Devices {
-		d := &data.Devices[i]
-		raw, ok := payload.Rows[Identity(d)]
-		if !ok {
-			continue
-		}
-		l, ok := parseRow(raw)
-		if !ok {
-			continue
-		}
-		stateOf(d, func(s *State) { s.Learned = l })
-	}
-	return nil
 }
 
 func (st *LearningStore) snapshot(data *home.Data, stateOf StateOf) map[string][]float64 {
@@ -142,19 +115,58 @@ func (st *LearningStore) Update(data *home.Data, stateOf StateOf, now float64, f
 		return
 	}
 	st.nextWrite = now + writeInterval
-	if err := st.write(rows); err != nil {
+	if err := st.backend.SaveLearning(rows); err != nil {
 		st.log("Could not save learning · retry in 30 min")
 		return
 	}
 	st.previous = rows
 }
 
-func (st *LearningStore) write(rows map[string][]float64) error {
+// LearningFile is the Python controller's learning.json, kept to import old
+// data and as a simple backend for tests.
+type LearningFile struct{ Path string }
+
+type learningFile struct {
+	Version int                        `json:"version"`
+	Rows    map[string]json.RawMessage `json:"rows"`
+}
+
+func (f LearningFile) LoadLearning() (map[string][]float64, error) {
+	file, err := os.Open(f.Path)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	b, err := io.ReadAll(io.LimitReader(file, learningMaxBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(b) > learningMaxBytes {
+		return nil, fmt.Errorf("learning file too large")
+	}
+	var payload learningFile
+	if err := json.Unmarshal(b, &payload); err != nil {
+		return nil, err
+	}
+	if payload.Version != learningVersion || payload.Rows == nil {
+		return nil, fmt.Errorf("unsupported learning file")
+	}
+	rows := map[string][]float64{}
+	for k, raw := range payload.Rows {
+		var nums []float64 // a row with a non-number is skipped
+		if json.Unmarshal(raw, &nums) == nil {
+			rows[k] = nums
+		}
+	}
+	return rows, nil
+}
+
+func (f LearningFile) SaveLearning(rows map[string][]float64) error {
 	b, err := json.Marshal(map[string]any{"version": learningVersion, "rows": rows})
 	if err != nil {
 		return err
 	}
-	return WriteAtomic(st.path, b)
+	return WriteAtomic(f.Path, b)
 }
 
 // WriteAtomic replaces path with data via a synced temporary file and rename.

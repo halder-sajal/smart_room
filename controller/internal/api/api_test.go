@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -68,14 +69,19 @@ func (clock) Now() float64  { return 1000 }
 func (clock) Sleep(float64) {}
 
 func server(t *testing.T) (*httptest.Server, *boards) {
+	ts, fb, _ := serverModel(t)
+	return ts, fb
+}
+
+func serverModel(t *testing.T) (*httptest.Server, *boards, *model.Model) {
 	fb := &boards{}
 	m, err := model.Open(t.TempDir(), fb, clock{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	ts := httptest.NewServer(New(m, []string{"http://localhost:3000"}))
-	t.Cleanup(ts.Close)
-	return ts, fb
+	t.Cleanup(func() { ts.Close(); m.Close() })
+	return ts, fb, m
 }
 
 func call(t *testing.T, ts *httptest.Server, method, path, body string, want int) map[string]any {
@@ -230,5 +236,56 @@ func TestLearnCancelledByClient(t *testing.T) {
 	d := call(t, ts, "GET", "/api/devices/2", "", 200)
 	if len(d["commands"].([]any)) != 0 {
 		t.Fatal("cancelled learn stored a command")
+	}
+}
+
+func TestHistoryAndExport(t *testing.T) {
+	ts, _, m := serverModel(t)
+	call(t, ts, "POST", "/api/boards/"+B1+"/adopt", `{"name":"Hall"}`, 200)
+	call(t, ts, "POST", "/api/rooms", `{"name":"Living","sensor_board":"`+B1+`"}`, 200)
+	call(t, ts, "POST", "/api/devices", `{"name":"AC","room_id":1}`, 200)
+	m.Sample()
+	m.Sample()
+	m.Store().Telemetry(time.Now(), B1, map[string]any{"ok": true, "t": 23.5})
+	m.Store().Flush()
+
+	h := call(t, ts, "GET", "/api/rooms/1/history", "", 200)
+	rows := h["rows"].([]any)
+	if len(rows) != 2 || rows[0].(map[string]any)["temp_c"] != 23.5 || h["truncated"] != false {
+		t.Fatalf("room history %v", h)
+	}
+	if h := call(t, ts, "GET", "/api/rooms/1/history?limit=1", "", 200); h["truncated"] != true {
+		t.Fatal("truncation flag")
+	}
+	if h := call(t, ts, "GET", "/api/devices/2/history", "", 200); len(h["rows"].([]any)) != 2 {
+		t.Fatalf("device history %v", h)
+	}
+	tel := call(t, ts, "GET", "/api/boards/"+B1+"/telemetry", "", 200)
+	if r := tel["rows"].([]any)[0].(map[string]any); r["raw"].(map[string]any)["t"] != 23.5 {
+		t.Fatalf("telemetry raw payload %v", r)
+	}
+	old := call(t, ts, "GET", "/api/rooms/1/history?from=2020-01-01T00:00:00Z&to=1600000000", "", 200)
+	if len(old["rows"].([]any)) != 0 {
+		t.Fatal("window")
+	}
+	call(t, ts, "GET", "/api/rooms/1/history?from=yesterday", "", 400)
+	call(t, ts, "GET", "/api/rooms/1/history?limit=0", "", 400)
+	if ev := call(t, ts, "GET", "/api/history/events", "", 200); len(ev["rows"].([]any)) < 3 {
+		t.Fatal("events")
+	}
+	st := call(t, ts, "GET", "/api/history/stats", "", 200)
+	if st["rows"].(map[string]any)["room_samples"] != 2.0 {
+		t.Fatalf("stats %v", st)
+	}
+
+	raw := callRaw(t, ts, "GET", "/api/export.db", "", 200)
+	if string(raw[:16]) != "SQLite format 3\x00" {
+		t.Fatalf("export is not a database: %q", raw[:16])
+	}
+	if entries, _ := os.ReadDir(m.Dir()); len(entries) != 3 { // db, -wal, -shm
+		for _, e := range entries {
+			t.Log(e.Name())
+		}
+		t.Fatal("export left files behind")
 	}
 }

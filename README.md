@@ -23,7 +23,11 @@ docker run --rm -v "$PWD/broker/config:/c" eclipse-mosquitto:2 sh -c \
 To call the API from a browser on another origin (e.g. a Next.js dev server), set
 `CORS_ORIGINS=http://localhost:3000` in `.env`. A comma-separated list is allowed.
 
-Controller state lives in `controller/data/`: settings, learned IR frames and learned cycle summaries.
+Controller state lives in one SQLite database, `controller/data/miniclimate.db` (`docs/data.md`).
+It holds configuration, learned IR frames, learned cycle summaries, and the full history of readings,
+decisions and IR sends, kept for inspection and model training.
+Download a consistent copy with `curl -o miniclimate.db http://<host>:8080/api/export.db`.
+Set `HISTORY_DAYS` in `.env` to cap how long history is kept. The default keeps everything.
 Auto control always starts off after a restart.
 
 ## Flash a board

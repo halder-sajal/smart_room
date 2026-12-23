@@ -77,3 +77,25 @@ These calls fail with "Manual controls locked or paused" when the room is manual
 - learn
 - set a command's role
 - delete a command
+
+## History
+
+All history is kept by default (`HISTORY_DAYS=0`). Tables and columns are described in `docs/data.md`.
+Each endpoint takes `?from=&to=&limit=`:
+
+- `from` and `to` are Unix seconds or RFC 3339. The default is the last 24 h.
+- `limit` is 1 to 100000, default 5000.
+
+They return `{from_ms, to_ms, limit, truncated, rows}`, with rows oldest first. `truncated: true` means more rows exist: page with `from`.
+
+| Method and path | Rows |
+|---|---|
+| `GET /api/rooms/{id}/history` | the room's 30 s samples (reading, target, effective target) |
+| `GET /api/devices/{id}/history` | the device's estimated state after each pass |
+| `GET /api/devices/{id}/transmissions` | the device's IR sends |
+| `GET /api/transmissions` | every IR send |
+| `GET /api/boards/{id}/telemetry` | every telemetry message, with the raw payload |
+| `GET /api/boards/{id}/status_history` | online/offline transitions |
+| `GET /api/history/events` | the activity list |
+| `GET /api/history/stats` | `{schema_version, rows: {table: count}, bytes}` |
+| `GET /api/export.db` | a consistent copy of the whole database (`application/vnd.sqlite3`) |

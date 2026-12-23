@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -237,5 +238,41 @@ func TestForget(t *testing.T) {
 	b.Forget(A)
 	if b.Known(A) || len(fc.sent) != 2 || !fc.sent[0].retain || len(fc.sent[0].payload) != 0 {
 		t.Fatalf("forget: %+v", fc.sent)
+	}
+}
+
+type recorder struct {
+	mu        sync.Mutex
+	telemetry []map[string]any
+	status    []bool
+}
+
+func (r *recorder) Telemetry(_ time.Time, _ string, body map[string]any) {
+	r.mu.Lock()
+	r.telemetry = append(r.telemetry, body)
+	r.mu.Unlock()
+}
+func (r *recorder) BoardStatus(_ time.Time, _ string, online bool) {
+	r.mu.Lock()
+	r.status = append(r.status, online)
+	r.mu.Unlock()
+}
+
+func TestRecorder(t *testing.T) {
+	b, _ := newBridge()
+	r := &recorder{}
+	b.SetRecorder(r)
+	b.Handle("mc/"+A+"/status", []byte("online"))
+	b.Handle("mc/"+A+"/info", []byte(`{"fw":"1"}`))
+	b.Handle("mc/"+A+"/telemetry", []byte(`{"ok":true,"t":21}`))
+	b.Handle("mc/"+A+"/telemetry", []byte(`{"ok":false}`))
+	b.Handle("mc/"+A+"/status", []byte("offline"))
+	b.Handle("mc/"+A+"/telemetry", []byte(`{"ok":true,"t":22}`)) // back online
+	b.Handle("mc/"+A+"/evt/ack", []byte(`{"id":"x","ok":true}`))
+	if len(r.telemetry) != 3 || r.telemetry[1]["ok"] != false {
+		t.Fatalf("telemetry %v", r.telemetry)
+	}
+	if fmt.Sprint(r.status) != "[true false true]" {
+		t.Fatalf("only transitions are recorded: %v", r.status)
 	}
 }

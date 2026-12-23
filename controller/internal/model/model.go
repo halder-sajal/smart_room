@@ -23,6 +23,7 @@ import (
 	"miniclimate/internal/control"
 	"miniclimate/internal/home"
 	"miniclimate/internal/ir"
+	"miniclimate/internal/store"
 )
 
 const (
@@ -64,14 +65,26 @@ type event struct {
 	msg string
 }
 
+// Frames stores learned IR frames by number.
+type Frames interface {
+	Save(n int, raw []byte) error
+	Load(n int) ([]byte, error)
+	Discard(n int)
+}
+
 type Model struct {
 	// Echo, if set, also receives every activity entry (e.g. log.Print).
 	Echo func(string)
 
 	dir    string
 	boards Boards
-	frames ir.Store
+	db     *store.Store
+	frames Frames
 	clock  control.Clock
+	wall   func() time.Time
+
+	manualMu sync.Mutex
+	manual   map[int]bool // devices whose send in progress is a manual one
 
 	mu      sync.Mutex
 	data    *home.Data
@@ -95,37 +108,93 @@ func (c realClock) Sleep(s float64) { time.Sleep(time.Duration(s * float64(time.
 // RealClock is monotonic seconds since process start.
 func RealClock() control.Clock { return realClock{time.Now()} }
 
-// Open loads settings.json and learning.json from dir. Auto control always
-// starts disabled: settings from a previous run cannot arm a transmitter.
+const DBName = "miniclimate.db"
+
+// Open loads the state from dir/miniclimate.db, importing a Python-era
+// settings.json (with learning.json and ir<N>.bin) the first time. Auto
+// control always starts disabled: settings from a previous run cannot arm a
+// transmitter.
 func Open(dir string, boards Boards, clock control.Clock) (*Model, error) {
-	m := &Model{dir: dir, boards: boards, frames: ir.Store{Dir: dir}, clock: clock,
+	m := &Model{dir: dir, boards: boards, clock: clock, wall: time.Now, manual: map[int]bool{},
 		rooms: map[int]*roomCtl{}, targets: map[string]float64{}}
-	m.data = &home.Data{Rooms: []home.Room{}, Devices: []home.Device{}, Boards: []home.Board{}}
-	b, err := os.ReadFile(filepath.Join(dir, "settings.json"))
-	if err == nil {
-		if err := json.Unmarshal(b, m.data); err != nil {
-			return nil, fmt.Errorf("settings.json: %w", err)
-		}
-	} else if !os.IsNotExist(err) {
+	db, err := store.Open(filepath.Join(dir, DBName), m.Log)
+	if err != nil {
 		return nil, err
 	}
-	for i := range m.data.Devices {
-		if m.data.Devices[i].Commands == nil {
-			m.data.Devices[i].Commands = []home.Command{}
-		}
+	m.db, m.frames = db, db
+	if err := m.importLegacy(); err != nil {
+		db.Close()
+		return nil, err
 	}
-	if m.data.Boards == nil {
-		m.data.Boards = []home.Board{}
+	if m.data, err = db.LoadConfig(); err != nil {
+		db.Close()
+		return nil, err
 	}
 	m.data.Enabled = false
-	m.learning = control.LoadLearning(filepath.Join(dir, "learning.json"), m.data, m.stateOf, m.Log)
+	m.learning = control.LoadLearning(db, m.data, m.stateOf, m.Log)
 	return m, nil
 }
+
+// importLegacy moves a file-based state directory into an empty database and
+// then moves the old files to imported-json/, so they are never imported twice.
+func (m *Model) importLegacy() error {
+	settings := filepath.Join(m.dir, "settings.json")
+	b, err := os.ReadFile(settings)
+	if os.IsNotExist(err) || m.db.HasConfig() {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var d home.Data
+	if err := json.Unmarshal(b, &d); err != nil {
+		return fmt.Errorf("settings.json: %w", err)
+	}
+	legacy := store.Legacy{Settings: b, Frames: map[int][]byte{}}
+	learnPath := filepath.Join(m.dir, "learning.json")
+	if rows, err := (control.LearningFile{Path: learnPath}).LoadLearning(); err == nil {
+		legacy.Learning = rows
+	}
+	files := ir.Store{Dir: m.dir}
+	moved := []string{settings, learnPath}
+	for _, dev := range d.Devices {
+		for _, c := range dev.Commands {
+			if raw, err := files.Load(c.Frame); err == nil {
+				legacy.Frames[c.Frame] = raw
+			} else {
+				m.Log(fmt.Sprintf("Import: %s · %s has no usable IR frame", dev.Name, c.Label))
+			}
+			moved = append(moved, filepath.Join(m.dir, fmt.Sprintf("ir%d.bin", c.Frame)))
+		}
+	}
+	if err := m.db.Import(legacy); err != nil {
+		return fmt.Errorf("import settings.json: %w", err)
+	}
+	old := filepath.Join(m.dir, "imported-json")
+	os.MkdirAll(old, 0o755)
+	for _, p := range moved {
+		os.Rename(p, filepath.Join(old, filepath.Base(p)))
+	}
+	m.Log(fmt.Sprintf("Imported %d rooms and %d devices from settings.json", len(d.Rooms), len(d.Devices)))
+	return nil
+}
+
+// Dir is the state directory.
+func (m *Model) Dir() string { return m.dir }
+
+// Store gives the API access to history and export.
+func (m *Model) Store() *store.Store { return m.db }
+
+// Close flushes history and closes the database.
+func (m *Model) Close() error { return m.db.Close() }
 
 // Log adds an entry to the activity list.
 func (m *Model) Log(msg string) {
 	if m.Echo != nil {
 		m.Echo(msg)
+	}
+	if m.db != nil {
+		m.db.Event(m.wall(), msg)
 	}
 	m.eventsMu.Lock()
 	defer m.eventsMu.Unlock()
@@ -171,12 +240,33 @@ func (t transmitter) Ready(d *home.Device) error {
 }
 
 func (t transmitter) Transmit(cmd *home.Command, d *home.Device) error {
-	raw, err := t.m.frames.Load(cmd.Frame)
-	if err != nil {
-		return err
+	m := t.m
+	start := m.wall()
+	raw, err := m.frames.Load(cmd.Frame)
+	if err == nil {
+		_, err = m.boards.Request(context.Background(), *d.IRBoard, "send",
+			map[string]any{"symbols": ir.Encode(raw), "repeat": 1}, SendTimeout)
 	}
-	_, err = t.m.boards.Request(context.Background(), *d.IRBoard, "send",
-		map[string]any{"symbols": ir.Encode(raw), "repeat": 1}, SendTimeout)
+	m.manualMu.Lock()
+	source := "auto"
+	if m.manual[d.ID] {
+		source = "manual"
+	}
+	m.manualMu.Unlock()
+	rec := store.Transmission{At: start, DeviceID: d.ID, RoomID: d.RoomID, BoardID: d.IRBoard, Label: cmd.Label,
+		Role: cmd.Role, Level: cmd.Level, Source: source, OK: err == nil, Latency: m.wall().Sub(start)}
+	if err != nil {
+		rec.Error = err.Error()
+	}
+	m.mu.Lock()
+	if r := m.data.Room(d.RoomID); r != nil {
+		rc := *r
+		m.mu.Unlock()
+		rec.TempC = m.reading(&rc).TempC
+	} else {
+		m.mu.Unlock()
+	}
+	m.db.Transmission(rec)
 	return err
 }
 
@@ -219,8 +309,10 @@ func (m *Model) Sample() {
 			reading := m.reading(&room)
 			rc := m.room(room.ID)
 			rc.mu.Lock()
-			rc.c.Sample(sub, reading, m.clock.Now())
+			now := m.clock.Now()
+			rc.c.Sample(sub, reading, now)
 			t := rc.c.Targets
+			m.record(rc, &room, sub, reading, now)
 			rc.mu.Unlock()
 			tmu.Lock()
 			for k, v := range t {
@@ -236,6 +328,45 @@ func (m *Model) Sample() {
 	m.learnMu.Lock()
 	m.learning.Update(data, m.stateOf, m.clock.Now(), false)
 	m.learnMu.Unlock()
+}
+
+// record appends what one room pass saw and decided to the history.
+// The caller holds rc.mu.
+func (m *Model) record(rc *roomCtl, room *home.Room, sub *home.Data, reading home.Reading, now float64) {
+	at := m.wall()
+	rs := store.RoomSample{At: at, RoomID: room.ID, SensorBoard: room.SensorBoard, Valid: reading.Valid,
+		TempC: reading.TempC, Humidity: reading.HumidityPct, AgeS: reading.AgeS, TargetC: room.TargetC,
+		RoomEnabled: room.Enabled, ControlEnabled: sub.Enabled, CheckingJump: rc.c.Candidate != nil}
+	if v, ok := rc.c.Targets[strconv.Itoa(room.ID)]; ok {
+		rs.EffectiveTargetC = &v
+	}
+	m.db.RoomSample(rs)
+	for i := range sub.Devices {
+		d := &sub.Devices[i]
+		v := rc.c.State(d).View(d, now)
+		ds := store.DeviceSample{At: at, DeviceID: d.ID, RoomID: d.RoomID, ThermalEffect: v.ThermalEffect,
+			Enabled: v.Enabled, Tracked: v.Tracked, AssumedOn: v.AssumedOn, IRError: v.IRError, Speed: v.Speed,
+			DurationS: v.DurationS, Retries: v.Retries, OffRetries: v.OffRetries, Cycles: v.Cycles,
+			Verification: v.Verification, Reason: v.Reason, LastCommand: v.LastCommand, RateCH: v.RateCH,
+			TypicalCH: v.TypicalCH, CoastC: v.CoastC, RestartC: v.RestartC, ETAMin: v.ETAMin, DeltaC: v.DeltaC,
+			StartC: v.StartC, RuntimeS: v.Usage.RuntimeS, Starts: v.Usage.Starts}
+		if v.Forecast != nil {
+			ds.ForecastMin = home.Ptr(v.Forecast.Minutes)
+		}
+		m.db.DeviceSample(ds)
+	}
+}
+
+// Prune deletes history older than keep, if keep > 0.
+func (m *Model) Prune(keep time.Duration) {
+	if keep <= 0 {
+		return
+	}
+	if n, err := m.db.Prune(keep); err != nil {
+		m.Log("Could not prune history: " + err.Error())
+	} else if n > 0 {
+		m.Log(fmt.Sprintf("Pruned %d history rows older than %s", n, keep))
+	}
 }
 
 // Run samples every 30 s until ctx is done.
@@ -264,11 +395,7 @@ func (m *Model) safeSample() {
 // ---- persistence and mutation ----------------------------------------------
 
 func (m *Model) commitLocked(data *home.Data) error {
-	b, err := json.Marshal(data)
-	if err != nil {
-		return err
-	}
-	if err := control.WriteAtomic(filepath.Join(m.dir, "settings.json"), b); err != nil {
+	if err := m.db.SaveConfig(data); err != nil {
 		return err
 	}
 	m.data = data
@@ -1046,6 +1173,14 @@ func (m *Model) Fire(id int, label string) error {
 	rc := m.room(r.ID)
 	rc.mu.Lock()
 	defer rc.mu.Unlock()
+	m.manualMu.Lock()
+	m.manual[dev.ID] = true
+	m.manualMu.Unlock()
+	defer func() {
+		m.manualMu.Lock()
+		delete(m.manual, dev.ID)
+		m.manualMu.Unlock()
+	}()
 	if err := rc.c.Manual(dev, r, cmd, temp, data.Enabled); err != nil {
 		return userErr("%s", err.Error())
 	}

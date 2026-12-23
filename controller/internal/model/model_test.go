@@ -3,7 +3,6 @@ package model
 import (
 	"context"
 	"encoding/binary"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -17,6 +16,7 @@ import (
 	"miniclimate/internal/control"
 	"miniclimate/internal/home"
 	"miniclimate/internal/ir"
+	"miniclimate/internal/store"
 )
 
 type clock struct {
@@ -125,6 +125,7 @@ func open(t *testing.T, dir string, fb *fakeBoards) (*Model, *clock) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { m.Close() })
 	return m, c
 }
 
@@ -177,6 +178,7 @@ func TestStartsDisarmedAndPersists(t *testing.T) {
 	if err := m.SetControlEnabled(true); err != nil {
 		t.Fatal(err)
 	}
+	m.Close()
 	m2, _ := open(t, m.dir, fb)
 	if m2.ControlEnabled() {
 		t.Fatal("auto control armed after restart")
@@ -190,8 +192,13 @@ func TestStartsDisarmedAndPersists(t *testing.T) {
 	}
 }
 
-func TestReadsPythonSettings(t *testing.T) {
+func TestImportsPythonState(t *testing.T) {
 	dir := t.TempDir()
+	raw, _ := ir.Decode(validFrame())
+	if err := (ir.Store{Dir: dir}).Save(3, raw); err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(filepath.Join(dir, "learning.json"), []byte(`{"version":1,"rows":{"2/circulates/2":[3,4,0.1,600,900,1]}}`), 0o644)
 	py := `{"rooms": [{"id": 1, "name": "Den", "enabled": true, "target_c": 24.5, "manual_locked": false,
 	"sensor_board": "a0b1c2d3e4f5"}], "devices": [{"id": 2, "name": "Fan", "enabled": true, "room_id": 1,
 	"type": "fan", "commands": [{"label": "p", "frame": 3, "role": "power", "level": 0, "symbols": 40}],
@@ -206,12 +213,35 @@ func TestReadsPythonSettings(t *testing.T) {
 	if st := m.Status(); !st.Options.Eco || st.Enabled {
 		t.Fatalf("status %+v", st.Options)
 	}
+	if got, err := m.frames.Load(3); err != nil || string(got) != string(raw) {
+		t.Fatalf("frame not imported: %v", err)
+	}
+	var cycles int
+	m.stateOf(&d, func(s *controlState) { cycles = s.Cycles })
+	if cycles != 3 {
+		t.Fatalf("learning not imported: %d", cycles)
+	}
 	room := must[RoomView](t)(m.CreateRoom("Next", nil))
 	if room.ID != 4 {
 		t.Fatalf("seq continues from the file: %d", room.ID)
 	}
-	if _, err := Open(t.TempDir()+"/missing", newFakeBoards(), &clock{}); err != nil {
-		t.Fatalf("missing settings: %v", err)
+	for _, f := range []string{"settings.json", "learning.json", "ir3.bin"} {
+		if _, err := os.Stat(filepath.Join(dir, f)); !os.IsNotExist(err) {
+			t.Fatalf("%s left in place", f)
+		}
+		if _, err := os.Stat(filepath.Join(dir, "imported-json", f)); err != nil {
+			t.Fatalf("%s not kept: %v", f, err)
+		}
+	}
+	// Reopening does not import again and keeps the database's state.
+	m.Close()
+	m2, _ := open(t, dir, newFakeBoards())
+	if rooms := m2.Rooms(); len(rooms) != 2 {
+		t.Fatalf("rooms after reopen: %d", len(rooms))
+	}
+
+	if _, err := Open(t.TempDir()+"/missing", newFakeBoards(), &clock{}); err == nil {
+		t.Fatal("a missing state directory must be an error (main creates it)")
 	}
 	bad := t.TempDir()
 	os.WriteFile(filepath.Join(bad, "settings.json"), []byte("{"), 0o644)
@@ -300,14 +330,14 @@ func TestRoomsAndDevices(t *testing.T) {
 	userError(t, err, "Unknown room")
 
 	userError(t, m.DeleteRoom(room.ID), "Remove the room's devices first")
-	frame := filepath.Join(m.dir, fmt.Sprintf("ir%d.bin", ac.Commands[0].Frame))
-	if _, err := os.Stat(frame); err != nil {
+	frame := ac.Commands[0].Frame
+	if _, err := m.frames.Load(frame); err != nil {
 		t.Fatal(err)
 	}
 	if err := m.DeleteDevice(ac.ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(frame); !os.IsNotExist(err) {
+	if _, err := m.frames.Load(frame); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("frames of a deleted device kept")
 	}
 	if err := m.DeleteRoom(room.ID); err != nil {
@@ -436,6 +466,7 @@ func TestLearningResetAndPersistence(t *testing.T) {
 	m.learnMu.Lock()
 	m.learning.Update(m.snapshot(), m.stateOf, 0, true)
 	m.learnMu.Unlock()
+	m.Close()
 	m2, _ := open(t, m.dir, fb)
 	var cycles int
 	m2.stateOf(&ac, func(s *controlState) { cycles = s.Cycles })
@@ -447,11 +478,8 @@ func TestLearningResetAndPersistence(t *testing.T) {
 	if d.Generation != 2 || cycles != 0 {
 		t.Fatalf("reset: gen %d cycles %d", d.Generation, cycles)
 	}
-	b, _ := os.ReadFile(filepath.Join(m.dir, "learning.json"))
-	var saved map[string]any
-	json.Unmarshal(b, &saved)
-	if rows := saved["rows"].(map[string]any); len(rows) != 0 {
-		t.Fatalf("reset row still saved: %s", b)
+	if rows, _ := m2.db.LoadLearning(); len(rows) != 0 {
+		t.Fatalf("reset row still saved: %v", rows)
 	}
 }
 
@@ -503,3 +531,49 @@ func TestManyRoomsConcurrently(t *testing.T) {
 }
 
 type controlState = control.State
+
+func TestHistoryRecorded(t *testing.T) {
+	m, fb, c, room, ac := setup(t)
+	t0 := time.Now().Add(-time.Minute)
+	fb.setTemp(B1, 26)
+	m.SetControlEnabled(true)
+	m.Sample() // auto start
+	c.Sleep(600)
+	if err := m.Fire(ac.ID, "off"); err != nil {
+		t.Fatal(err)
+	}
+	fb.reply = func(request) (map[string]any, error) { return nil, &bridge.BoardError{Code: "tx_failed"} }
+	c.Sleep(600)
+	m.Fire(ac.ID, "on")
+	db := m.Store()
+	db.Flush()
+	end := time.Now().Add(time.Minute)
+
+	rs, _ := db.History(store.SeriesRoomSamples, room.ID, t0, end, 100)
+	if len(rs) != 1 || rs[0]["temp_c"] != 26.0 || rs[0]["effective_target_c"] != 22.0 || rs[0]["control_enabled"] != int64(1) {
+		t.Fatalf("room samples %v", rs)
+	}
+	ds, _ := db.History(store.SeriesDeviceSamples, ac.ID, t0, end, 100)
+	if len(ds) != 1 || ds[0]["assumed_on"] != int64(1) || ds[0]["verification"] != "STARTING" || ds[0]["starts"] != int64(1) {
+		t.Fatalf("device samples %v", ds)
+	}
+	tx, _ := db.History(store.SeriesTransmissions, ac.ID, t0, end, 100)
+	if len(tx) != 3 {
+		t.Fatalf("transmissions %v", tx)
+	}
+	for i, want := range []struct {
+		label, source string
+		ok            int64
+	}{{"on", "auto", 1}, {"off", "manual", 1}, {"on", "manual", 0}} {
+		if tx[i]["label"] != want.label || tx[i]["source"] != want.source || tx[i]["ok"] != want.ok || tx[i]["temp_c"] != 26.0 {
+			t.Fatalf("transmission %d: %v", i, tx[i])
+		}
+	}
+	if tx[2]["error"] != "Board error: tx_failed" {
+		t.Fatal(tx[2])
+	}
+	ev, _ := db.History(store.SeriesEvents, nil, t0, end, 100)
+	if len(ev) < 5 {
+		t.Fatalf("events %v", ev)
+	}
+}
