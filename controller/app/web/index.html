@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#0b111a">
+<title>MiniClimate</title>
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+<main class="container">
+  <header class="page-header">
+    <div class="brand">
+      <svg viewBox="0 0 40 40" width="40" height="40" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" aria-hidden="true">
+        <rect width="40" height="40" rx="13" stroke="none" fill="currentColor" opacity=".13"/>
+        <path d="M8 21h4l4-10 7 18 4-10h5" stroke-linejoin="round"/>
+      </svg>
+      <h1>MiniClimate</h1>
+    </div>
+    <div class="connection"><i id="signal"></i><span id="sensor-label">Connecting…</span></div>
+    <button class="auto-switch" id="auto-control-toggle" role="switch" aria-checked="false" disabled>Auto control <i></i></button>
+  </header>
+  <div id="error" class="status-banner error" role="alert" hidden></div>
+  <section class="climate card" aria-label="Indoor conditions">
+    <div class="current">
+      <h2 class="eyebrow"><select id="climate-room" class="room-select" aria-label="Room shown"></select></h2>
+      <div class="temperature" id="temperature">—</div>
+      <div id="humidity" class="reading"></div>
+    </div>
+    <div class="trend">
+      <div class="card-row"><h2>Temperature trend</h2><span id="change"></span></div>
+      <div id="chart">Loading readings…</div>
+    </div>
+  </section>
+  <div class="dashboard">
+    <section>
+      <div class="section-title">
+        <h2>Rooms <span class="count" id="summary"></span></h2>
+        <button class="text-btn" id="add-room-btn" disabled><span aria-hidden="true">+</span> Add room</button>
+      </div>
+      <div class="room-grid" id="room-grid"><div class="card hint">Loading rooms…</div></div>
+    </section>
+    <section>
+      <div class="section-title"><h2>Control settings</h2><span id="option-count"></span></div>
+      <div class="card options">
+        <label><span class="symbol adaptive"></span>
+          <span>Adaptive cycling<small>Learn how quickly the room changes to time AC stops and restarts.</small></span>
+          <input type="checkbox" role="switch" data-option="adaptive" disabled>
+        </label>
+        <label><span class="symbol comfort"></span>
+          <span>Humidity adjustment<small>Lower the target by up to 0.5°C in humid air or raise it by 0.25°C in dry air.</small></span>
+          <input type="checkbox" role="switch" data-option="comfort" disabled>
+        </label>
+        <label><span class="symbol coordinate"></span>
+          <span>Coordinate AC and fan<small>Run the fan near target and for up to 5 minutes after cooling.</small></span>
+          <input type="checkbox" role="switch" data-option="coordinate" disabled>
+        </label>
+        <label><span class="symbol eco"></span>
+          <span>Eco<small>Slow the fan near target. With adaptive cycling, limit early restarts after short cycles.</small></span>
+          <input type="checkbox" role="switch" data-option="eco" disabled>
+        </label>
+        <p class="options-note" role="status" id="options-note">Checking auto control…</p>
+      </div>
+    </section>
+  </div>
+  <section>
+    <div class="section-title"><h2>Boards <span class="count" id="board-count"></span></h2><span>New boards appear here when they connect</span></div>
+    <div class="card boards" id="board-list"><p class="hint">Loading boards…</p></div>
+  </section>
+  <section>
+    <div class="section-title"><h2>Recent activity</h2><span>Latest first</span></div>
+    <div class="card activity">
+      <ol id="activity-list"></ol>
+      <button class="text-btn" id="more" aria-expanded="false" aria-controls="activity-list" hidden>Show all</button>
+    </div>
+  </section>
+  <dialog id="add-room" aria-labelledby="add-title">
+    <form>
+      <h2 id="add-title">Add room</h2>
+      <label>Room name<input class="text-input" name="name" maxlength="31" required placeholder="Bedroom" autofocus></label>
+      <label>Sensor board<select class="text-input" name="sensor"></select></label>
+      <p class="hint">The board's temperature and humidity drive this room's control.</p>
+      <div class="actions"><button type="button" class="btn btn--ghost" data-close>Cancel</button><button class="btn btn--accent">Add room</button></div>
+    </form>
+  </dialog>
+  <dialog id="details" aria-labelledby="device-title"></dialog>
+  <dialog id="adopt" aria-labelledby="adopt-title">
+    <form>
+      <h2 id="adopt-title">Add board</h2>
+      <p class="hint" id="adopt-id"></p>
+      <label>Board name<input class="text-input" name="name" maxlength="31" required placeholder="Bedroom board" autofocus></label>
+      <div class="actions"><button type="button" class="btn btn--ghost" data-close>Cancel</button><button class="btn btn--accent">Add board</button></div>
+    </form>
+  </dialog>
+</main>
+<script type="module" src="js/dashboard.js"></script>
+</body>
+</html>

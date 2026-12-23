@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MiniClimate — Room</title>
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+<main class="container container--narrow">
+  <a class="back-link" href="index.html">
+    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 12H5M12 19l-7-7 7-7"/></svg>
+    Dashboard
+  </a>
+
+  <section class="room-head card" inert>
+    <div>
+      <h1 id="room-name">Loading…</h1>
+      <p class="reading"><strong id="current-temp">—</strong><span id="humidity">—</span></p>
+    </div>
+    <div class="stepper">
+      <strong>Target</strong>
+      <div class="stepper__controls">
+        <button class="step-btn" id="dec-btn" aria-label="Lower target temperature">−</button>
+        <span class="stepper__value" id="target-value">—</span>
+        <button class="step-btn" id="inc-btn" aria-label="Raise target temperature">+</button>
+      </div>
+    </div>
+    <div class="room-actions">
+      <span class="hint" id="control-state"></span>
+      <button class="toggle-btn" id="toggle-enabled-btn" type="button">Pause room</button>
+      <button class="toggle-btn" id="toggle-manual-lock-btn" type="button">Lock manual controls</button>
+    </div>
+    <div class="setup room-sensor">
+      <label>Sensor board<select class="text-input" id="sensor-select"></select></label>
+      <button class="toggle-btn danger" id="delete-room-btn" type="button">Remove room</button>
+    </div>
+  </section>
+  <div class="status-banner" id="status-banner" role="status" hidden></div>
+  <section>
+    <div class="section-title"><h2>Devices</h2>
+      <button class="text-btn" id="add-device-btn" type="button" disabled><span aria-hidden="true">+</span> Add device</button>
+    </div>
+    <div class="device-list" id="device-list"></div>
+    <p class="hint footnote">Tap a command to send infrared. Device states are estimates based on commands and sensor readings.</p>
+  </section>
+  <dialog id="add-device" aria-labelledby="new-device-title">
+    <form>
+      <h2 id="new-device-title">Add device</h2>
+      <label>Device name<input class="text-input" name="name" maxlength="31" required autofocus placeholder="Bedroom AC"></label>
+      <label>Type (optional)<input class="text-input" name="type" maxlength="15" list="types" placeholder="AC, fan or heater"></label>
+      <datalist id="types"><option value="ac"><option value="fan"><option value="heater"></datalist>
+      <label>IR board<select class="text-input" name="board"></select></label>
+      <p class="hint">Use device setup to learn commands and choose how auto control uses them.</p>
+      <div class="actions"><button class="btn btn--ghost" type="button" id="cancel-device">Cancel</button><button class="btn btn--accent">Add device</button></div>
+    </form>
+  </dialog>
+  <dialog id="role-dialog">
+    <form>
+      <h2>Command role</h2>
+      <p class="hint" id="command-name"></p>
+      <label>Action
+        <select name="action">
+          <option value="none">Manual only</option>
+          <option value="power">Power toggle</option>
+          <option value="power_on">Power on only</option>
+          <option value="power_off">Power off only</option>
+          <option value="speed">Fan speed</option>
+          <option value="temp_up">Temperature up</option>
+          <option value="temp_down">Temperature down</option>
+        </select>
+      </label>
+      <label id="speed-field">Speed level<input name="speed" type="number" min="1" max="3" step="1" class="text-input"></label>
+      <p class="hint">Use “Power toggle” if the same button turns the unit on and off. Only a dedicated on command can be retried automatically.</p>
+      <div class="actions"><button type="button" class="btn btn--ghost" id="cancel-role">Cancel</button><button class="btn btn--accent">Save role</button></div>
+    </form>
+  </dialog>
+</main>
+<script type="module" src="js/room.js"></script>
+</body>
+</html>
