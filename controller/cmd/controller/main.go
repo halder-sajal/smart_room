@@ -70,6 +70,9 @@ func main() {
 		Params:       cfg.Control,
 		SendTimeout:  config.Seconds(cfg.Boards.SendTimeoutS),
 		LearnTimeout: config.Seconds(cfg.Boards.LearnTimeoutS),
+		SensorStale:  config.Seconds(cfg.Boards.SensorStaleS),
+		HistoryDays:  cfg.History.Days,
+		Source:       cfg.Source,
 	})
 	if err != nil {
 		log.Fatal(err)
@@ -81,7 +84,7 @@ func main() {
 	m.Echo = func(msg string) { log.Print(msg) }
 	ready = m
 	logMu.Unlock()
-	b.SetRecorder(m.Store())
+	b.SetRecorder(m.Recorder()) // history + live telemetry
 
 	keep := time.Duration(cfg.History.Days) * 24 * time.Hour
 
@@ -105,10 +108,6 @@ func main() {
 	}
 
 	handler := api.New(m, cfg.HTTP.CORSOrigins)
-	handler.SetConfig(map[string]any{ // never the password
-		"source": cfg.Source, "interval_s": int(model.Interval.Seconds()), "history": cfg.History,
-		"boards": cfg.Boards, "control": cfg.Control,
-	})
 	srv := &http.Server{
 		Addr:              fmt.Sprintf(":%d", cfg.HTTP.Port),
 		Handler:           handler,
@@ -117,6 +116,7 @@ func main() {
 		WriteTimeout:      60 * time.Second, // learn waits up to ~35 s
 		IdleTimeout:       120 * time.Second,
 	}
+	srv.RegisterOnShutdown(m.Live().CloseAll) // end open event streams
 	go func() {
 		<-ctx.Done()
 		shut, cancel := context.WithTimeout(context.Background(), 5*time.Second)

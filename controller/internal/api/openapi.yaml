@@ -1,0 +1,1110 @@
+openapi: 3.0.3
+info:
+  title: MiniClimate controller API
+  version: "1"
+  description: |
+    JSON API of the MiniClimate controller. The frontend talks only to this.
+
+    * POST bodies are JSON (`Content-Type: application/json`), at most 4 KiB.
+    * Errors are `{"error": "..."}`, written for the user: 400 for a rejected
+      request, 503 when a board timed out, the broker is down or storage failed.
+    * Room and device ids are integers from one shared sequence; board ids are
+      the board's MAC as 12 lowercase hex digits.
+    * Live updates: `GET /api/stream` (Server-Sent Events).
+    * In history rows, booleans are 0/1 and `ts_ms` is Unix milliseconds.
+servers:
+  - url: /
+tags:
+  - name: control
+  - name: boards
+  - name: rooms
+  - name: devices
+  - name: history
+  - name: system
+
+paths:
+  /api/health:
+    get:
+      tags: [system]
+      operationId: getHealth
+      responses:
+        "200": { $ref: "#/components/responses/Ok" }
+  /api/config:
+    get:
+      tags: [system]
+      operationId: getConfig
+      summary: The settings in effect (never the MQTT password)
+      responses:
+        "200":
+          description: Settings
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Config" }
+  /api/openapi.yaml:
+    get:
+      tags: [system]
+      operationId: getOpenAPI
+      summary: This document
+      responses:
+        "200":
+          description: OpenAPI document
+          content:
+            application/yaml:
+              schema: { type: string }
+  /api/stream:
+    get:
+      tags: [system]
+      operationId: stream
+      summary: Live updates (Server-Sent Events; use EventSource)
+      description: |
+        Event types, each with a JSON `data` line:
+
+        * `hello`: `{"interval_s": 30}`, sent on connect.
+        * `status`: a `ControlStatus`, after each control pass and each manual change.
+        * `activity`: `{"message", "ts_ms"}`, an activity entry.
+        * `changed`: `{"resource"}` (e.g. `rooms/1/target`). Refetch what it names.
+        * `telemetry`: `{"board_id", "ts_ms", "ok", "temp_c", "humidity_pct"}`.
+        * `board`: `{"board_id", "ts_ms", "online"}`, an online/offline change.
+
+        A `: ping` comment arrives every 15 s. If the client falls behind, the
+        server closes the stream. EventSource reconnects after 3 s; on every
+        (re)connect, refetch what the page shows.
+      responses:
+        "200":
+          description: Event stream
+          content:
+            text/event-stream:
+              schema: { type: string }
+        "503": { $ref: "#/components/responses/Unavailable" }
+
+  /api/control/enabled:
+    get:
+      tags: [control]
+      operationId: getControlEnabled
+      responses:
+        "200": { $ref: "#/components/responses/Enabled" }
+    post:
+      tags: [control]
+      operationId: setControlEnabled
+      summary: Arm or disarm automatic control (always off after a restart)
+      requestBody: { $ref: "#/components/requestBodies/Enabled" }
+      responses:
+        "200": { $ref: "#/components/responses/Enabled" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+  /api/control/options:
+    post:
+      tags: [control]
+      operationId: setControlOption
+      summary: Set exactly one option
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              minProperties: 1
+              maxProperties: 1
+              properties:
+                adaptive: { type: boolean }
+                comfort: { type: boolean }
+                coordinate: { type: boolean }
+                eco: { type: boolean }
+              additionalProperties: false
+      responses:
+        "200":
+          description: The option as set
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: { type: boolean }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+  /api/control/status:
+    get:
+      tags: [control]
+      operationId: getControlStatus
+      responses:
+        "200":
+          description: Live control state
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ControlStatus" }
+  /api/events:
+    get:
+      tags: [control]
+      operationId: getEvents
+      summary: Recent activity, newest first (in memory; full log in /api/history/events)
+      responses:
+        "200":
+          description: Activity
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [events]
+                properties:
+                  events:
+                    type: array
+                    items:
+                      type: object
+                      required: [message, ago_s]
+                      properties:
+                        message: { type: string }
+                        ago_s: { type: integer }
+  /api/sensor:
+    get:
+      tags: [rooms]
+      operationId: getSensor
+      parameters:
+        - { name: room_id, in: query, required: true, schema: { type: integer } }
+      responses:
+        "200":
+          description: The room's reading
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Reading" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+
+  /api/boards:
+    get:
+      tags: [boards]
+      operationId: listBoards
+      summary: Adopted boards and boards seen on the broker
+      responses:
+        "200":
+          description: Boards
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/BoardView" }
+  /api/boards/{board}:
+    parameters: [{ $ref: "#/components/parameters/Board" }]
+    delete:
+      tags: [boards]
+      operationId: deleteBoard
+      summary: Forget a board (it must not be in use; an unadopted one must be offline)
+      responses:
+        "200": { $ref: "#/components/responses/Ok" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+  /api/boards/{board}/adopt:
+    parameters: [{ $ref: "#/components/parameters/Board" }]
+    post:
+      tags: [boards]
+      operationId: adoptBoard
+      requestBody: { $ref: "#/components/requestBodies/Name" }
+      responses:
+        "200": { $ref: "#/components/responses/Board" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+  /api/boards/{board}/name:
+    parameters: [{ $ref: "#/components/parameters/Board" }]
+    post:
+      tags: [boards]
+      operationId: renameBoard
+      requestBody: { $ref: "#/components/requestBodies/Name" }
+      responses:
+        "200": { $ref: "#/components/responses/Board" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+  /api/boards/{board}/identify:
+    parameters: [{ $ref: "#/components/parameters/Board" }]
+    post:
+      tags: [boards]
+      operationId: identifyBoard
+      summary: Both LEDs alternate for 5 s
+      responses:
+        "200": { $ref: "#/components/responses/Ok" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+
+  /api/rooms:
+    get:
+      tags: [rooms]
+      operationId: listRooms
+      responses:
+        "200":
+          description: Rooms
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/Room" }
+    post:
+      tags: [rooms]
+      operationId: createRoom
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: { $ref: "#/components/schemas/Name" }
+                sensor_board: { $ref: "#/components/schemas/OptionalBoardId" }
+      responses:
+        "200": { $ref: "#/components/responses/Room" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+  /api/rooms/{id}:
+    parameters: [{ $ref: "#/components/parameters/Id" }]
+    get:
+      tags: [rooms]
+      operationId: getRoom
+      responses:
+        "200": { $ref: "#/components/responses/Room" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+    delete:
+      tags: [rooms]
+      operationId: deleteRoom
+      summary: Delete a room without devices
+      responses:
+        "200": { $ref: "#/components/responses/Ok" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+  /api/rooms/{id}/enabled:
+    parameters: [{ $ref: "#/components/parameters/Id" }]
+    post:
+      tags: [rooms]
+      operationId: setRoomEnabled
+      requestBody: { $ref: "#/components/requestBodies/Enabled" }
+      responses:
+        "200": { $ref: "#/components/responses/Room" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+  /api/rooms/{id}/manual_locked:
+    parameters: [{ $ref: "#/components/parameters/Id" }]
+    post:
+      tags: [rooms]
+      operationId: setRoomManualLocked
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [locked]
+              properties:
+                locked: { type: boolean }
+      responses:
+        "200": { $ref: "#/components/responses/Room" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+  /api/rooms/{id}/target:
+    parameters: [{ $ref: "#/components/parameters/Id" }]
+    post:
+      tags: [rooms]
+      operationId: adjustRoomTarget
+      summary: Step the target (clamped to control.band.target_min_c..target_max_c)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [delta]
+              properties:
+                delta: { type: number, enum: [-1, -0.5, 0.5, 1] }
+      responses:
+        "200": { $ref: "#/components/responses/Room" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+  /api/rooms/{id}/sensor:
+    parameters: [{ $ref: "#/components/parameters/Id" }]
+    post:
+      tags: [rooms]
+      operationId: setRoomSensor
+      requestBody: { $ref: "#/components/requestBodies/BoardChoice" }
+      responses:
+        "200": { $ref: "#/components/responses/Room" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+  /api/rooms/{id}/history:
+    parameters:
+      - { $ref: "#/components/parameters/Id" }
+      - { $ref: "#/components/parameters/From" }
+      - { $ref: "#/components/parameters/To" }
+      - { $ref: "#/components/parameters/Limit" }
+    get:
+      tags: [history]
+      operationId: getRoomHistory
+      responses:
+        "200": { $ref: "#/components/responses/RoomSamples" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+
+  /api/devices:
+    get:
+      tags: [devices]
+      operationId: listDevices
+      parameters:
+        - { name: room_id, in: query, schema: { type: integer } }
+      responses:
+        "200":
+          description: Devices
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/Device" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+    post:
+      tags: [devices]
+      operationId: createDevice
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, room_id]
+              properties:
+                name: { $ref: "#/components/schemas/Name" }
+                room_id: { type: integer }
+                type: { type: string, maxLength: 15 }
+                ir_board:
+                  allOf: [{ $ref: "#/components/schemas/OptionalBoardId" }]
+                  description: Defaults to the room's sensor board
+      responses:
+        "200": { $ref: "#/components/responses/Device" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+  /api/devices/{id}:
+    parameters: [{ $ref: "#/components/parameters/Id" }]
+    get:
+      tags: [devices]
+      operationId: getDevice
+      responses:
+        "200": { $ref: "#/components/responses/Device" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+    delete:
+      tags: [devices]
+      operationId: deleteDevice
+      responses:
+        "200": { $ref: "#/components/responses/Ok" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+  /api/devices/{id}/enabled:
+    parameters: [{ $ref: "#/components/parameters/Id" }]
+    post:
+      tags: [devices]
+      operationId: setDeviceEnabled
+      requestBody: { $ref: "#/components/requestBodies/Enabled" }
+      responses:
+        "200": { $ref: "#/components/responses/Device" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+  /api/devices/{id}/ir_board:
+    parameters: [{ $ref: "#/components/parameters/Id" }]
+    post:
+      tags: [devices]
+      operationId: setDeviceIRBoard
+      requestBody: { $ref: "#/components/requestBodies/BoardChoice" }
+      responses:
+        "200": { $ref: "#/components/responses/Device" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+  /api/devices/{id}/thermal_effect:
+    parameters: [{ $ref: "#/components/parameters/Id" }]
+    post:
+      tags: [devices]
+      operationId: setDeviceThermalEffect
+      summary: A change resets the device's learning
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [effect]
+              properties:
+                effect: { $ref: "#/components/schemas/ThermalEffect" }
+      responses:
+        "200": { $ref: "#/components/responses/Device" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+  /api/devices/{id}/reset_learning:
+    parameters: [{ $ref: "#/components/parameters/Id" }]
+    post:
+      tags: [devices]
+      operationId: resetDeviceLearning
+      responses:
+        "200": { $ref: "#/components/responses/Device" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+  /api/devices/{id}/state:
+    parameters: [{ $ref: "#/components/parameters/Id" }]
+    post:
+      tags: [devices]
+      operationId: correctDeviceState
+      summary: Record the appliance's real power state (sends no IR)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [on]
+              properties:
+                on: { type: boolean }
+      responses:
+        "200": { $ref: "#/components/responses/Ok" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+  /api/devices/{id}/learn:
+    parameters: [{ $ref: "#/components/parameters/Id" }]
+    post:
+      tags: [devices]
+      operationId: learnCommand
+      summary: Capture a remote button (blocks up to boards.learn_timeout_s)
+      description: |
+        Use a client timeout of learn_timeout_s + 10 s. Closing the request
+        cancels it and the capture is discarded. "No remote signal received"
+        (400) means nothing was pressed in time.
+      requestBody: { $ref: "#/components/requestBodies/Label" }
+      responses:
+        "200": { $ref: "#/components/responses/Ok" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+  /api/devices/{id}/fire:
+    parameters: [{ $ref: "#/components/parameters/Id" }]
+    post:
+      tags: [devices]
+      operationId: fireCommand
+      summary: Send a learned command now
+      description: A failed send is a 400 explaining the fault; the estimate becomes unknown until corrected.
+      requestBody: { $ref: "#/components/requestBodies/Label" }
+      responses:
+        "200": { $ref: "#/components/responses/Ok" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+  /api/devices/{id}/commands/{label}:
+    parameters:
+      - { $ref: "#/components/parameters/Id" }
+      - { $ref: "#/components/parameters/Label" }
+    delete:
+      tags: [devices]
+      operationId: deleteCommand
+      responses:
+        "200": { $ref: "#/components/responses/Device" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+  /api/devices/{id}/commands/{label}/role:
+    parameters:
+      - { $ref: "#/components/parameters/Id" }
+      - { $ref: "#/components/parameters/Label" }
+    post:
+      tags: [devices]
+      operationId: setCommandRole
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [role]
+              properties:
+                role: { $ref: "#/components/schemas/Role" }
+                level: { type: integer, minimum: 1, maximum: 3, description: Required for speed }
+      responses:
+        "200": { $ref: "#/components/responses/Device" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+  /api/devices/{id}/history:
+    parameters:
+      - { $ref: "#/components/parameters/Id" }
+      - { $ref: "#/components/parameters/From" }
+      - { $ref: "#/components/parameters/To" }
+      - { $ref: "#/components/parameters/Limit" }
+    get:
+      tags: [history]
+      operationId: getDeviceHistory
+      responses:
+        "200": { $ref: "#/components/responses/DeviceSamples" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+  /api/devices/{id}/transmissions:
+    parameters:
+      - { $ref: "#/components/parameters/Id" }
+      - { $ref: "#/components/parameters/From" }
+      - { $ref: "#/components/parameters/To" }
+      - { $ref: "#/components/parameters/Limit" }
+    get:
+      tags: [history]
+      operationId: getDeviceTransmissions
+      responses:
+        "200": { $ref: "#/components/responses/Transmissions" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+
+  /api/transmissions:
+    parameters:
+      - { $ref: "#/components/parameters/From" }
+      - { $ref: "#/components/parameters/To" }
+      - { $ref: "#/components/parameters/Limit" }
+    get:
+      tags: [history]
+      operationId: getTransmissions
+      responses:
+        "200": { $ref: "#/components/responses/Transmissions" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+  /api/boards/{board}/telemetry:
+    parameters:
+      - { $ref: "#/components/parameters/Board" }
+      - { $ref: "#/components/parameters/From" }
+      - { $ref: "#/components/parameters/To" }
+      - { $ref: "#/components/parameters/Limit" }
+    get:
+      tags: [history]
+      operationId: getBoardTelemetry
+      responses:
+        "200":
+          description: Telemetry rows
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Page"
+                  - type: object
+                    properties:
+                      rows: { type: array, items: { $ref: "#/components/schemas/TelemetryRow" } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+  /api/boards/{board}/status_history:
+    parameters:
+      - { $ref: "#/components/parameters/Board" }
+      - { $ref: "#/components/parameters/From" }
+      - { $ref: "#/components/parameters/To" }
+      - { $ref: "#/components/parameters/Limit" }
+    get:
+      tags: [history]
+      operationId: getBoardStatusHistory
+      responses:
+        "200":
+          description: Online/offline transitions
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Page"
+                  - type: object
+                    properties:
+                      rows: { type: array, items: { $ref: "#/components/schemas/BoardStatusRow" } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+  /api/history/events:
+    parameters:
+      - { $ref: "#/components/parameters/From" }
+      - { $ref: "#/components/parameters/To" }
+      - { $ref: "#/components/parameters/Limit" }
+    get:
+      tags: [history]
+      operationId: getEventHistory
+      responses:
+        "200":
+          description: Activity entries
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Page"
+                  - type: object
+                    properties:
+                      rows: { type: array, items: { $ref: "#/components/schemas/EventRow" } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+  /api/history/stats:
+    get:
+      tags: [history]
+      operationId: getHistoryStats
+      responses:
+        "200":
+          description: Row counts and database size
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [schema_version, rows, bytes]
+                properties:
+                  schema_version: { type: integer }
+                  rows: { type: object, additionalProperties: { type: integer } }
+                  bytes: { type: integer }
+  /api/export.db:
+    get:
+      tags: [history]
+      operationId: exportDatabase
+      summary: A consistent copy of the whole SQLite database
+      responses:
+        "200":
+          description: SQLite database
+          content:
+            application/vnd.sqlite3:
+              schema: { type: string, format: binary }
+        "503": { $ref: "#/components/responses/Unavailable" }
+
+components:
+  parameters:
+    Id:
+      name: id
+      in: path
+      required: true
+      schema: { type: integer }
+    Board:
+      name: board
+      in: path
+      required: true
+      schema: { $ref: "#/components/schemas/BoardId" }
+    Label:
+      name: label
+      in: path
+      required: true
+      schema: { type: string }
+    From:
+      name: from
+      in: query
+      description: Unix seconds or RFC 3339, inclusive (default to - 24 h)
+      schema: { type: string }
+    To:
+      name: to
+      in: query
+      description: Unix seconds or RFC 3339, exclusive (default now, including the current millisecond)
+      schema: { type: string }
+    Limit:
+      name: limit
+      in: query
+      schema: { type: integer, minimum: 1, maximum: 100000, default: 5000 }
+
+  requestBodies:
+    Enabled:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [enabled]
+            properties:
+              enabled: { type: boolean }
+    Name:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [name]
+            properties:
+              name: { $ref: "#/components/schemas/Name" }
+    Label:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [label]
+            properties:
+              label: { type: string, minLength: 1, description: 1 to 31 bytes }
+    BoardChoice:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              board: { $ref: "#/components/schemas/OptionalBoardId" }
+
+  responses:
+    Ok:
+      description: Done
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [ok]
+            properties:
+              ok: { type: boolean, enum: [true] }
+    BadRequest:
+      description: Rejected request
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    Unavailable:
+      description: Board, broker or storage failure
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    Enabled:
+      description: Automatic control
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [enabled]
+            properties:
+              enabled: { type: boolean }
+    Board:
+      description: Board
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Board" }
+    Room:
+      description: Room
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Room" }
+    Device:
+      description: Device
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Device" }
+    RoomSamples:
+      description: Room samples
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: "#/components/schemas/Page"
+              - type: object
+                properties:
+                  rows: { type: array, items: { $ref: "#/components/schemas/RoomSampleRow" } }
+    DeviceSamples:
+      description: Device samples
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: "#/components/schemas/Page"
+              - type: object
+                properties:
+                  rows: { type: array, items: { $ref: "#/components/schemas/DeviceSampleRow" } }
+    Transmissions:
+      description: IR sends
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: "#/components/schemas/Page"
+              - type: object
+                properties:
+                  rows: { type: array, items: { $ref: "#/components/schemas/TransmissionRow" } }
+
+  schemas:
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error: { type: string }
+    Name: { type: string, minLength: 1, description: "1 to 31 bytes, trimmed" }
+    BoardId: { type: string, pattern: "^[0-9a-f]{12}$" }
+    OptionalBoardId:
+      type: string
+      nullable: true
+      description: A board id; null or "" for none
+      pattern: "^([0-9a-f]{12})?$"
+    Role:
+      type: string
+      enum: [none, power, power_on, power_off, speed, temp_up, temp_down]
+    ThermalEffect:
+      type: string
+      enum: [none, cools, heats, circulates]
+    Reading:
+      type: object
+      required: [valid, temp_c, humidity_pct]
+      description: valid is false when the board is offline, the sensor failed, the reading is older than boards.sensor_stale_s or the broker is down.
+      properties:
+        valid: { type: boolean }
+        temp_c: { type: number, nullable: true }
+        humidity_pct: { type: number, nullable: true }
+        age_s: { type: integer }
+    Board:
+      type: object
+      required: [id, name]
+      properties:
+        id: { $ref: "#/components/schemas/BoardId" }
+        name: { type: string }
+    BoardView:
+      type: object
+      required: [id, name, adopted, online, info, reading, sensor_for, ir_for]
+      properties:
+        id: { $ref: "#/components/schemas/BoardId" }
+        name: { type: string, nullable: true, description: null until adopted }
+        adopted: { type: boolean }
+        online: { type: boolean }
+        info:
+          type: object
+          description: The board's retained info message (fw, ip, rssi, min_heap, reset, uptime_s, ...)
+          additionalProperties: true
+        reading: { $ref: "#/components/schemas/Reading" }
+        sensor_for: { type: array, items: { type: integer }, description: Room ids }
+        ir_for: { type: array, items: { type: integer }, description: Device ids }
+    Room:
+      type: object
+      required: [id, name, enabled, target_c, manual_locked, sensor_board, reading]
+      properties:
+        id: { type: integer }
+        name: { type: string }
+        enabled: { type: boolean }
+        target_c: { type: number }
+        manual_locked: { type: boolean }
+        sensor_board: { type: string, nullable: true }
+        reading: { $ref: "#/components/schemas/Reading" }
+    Command:
+      type: object
+      required: [label, frame, role, level, symbols]
+      properties:
+        label: { type: string }
+        frame: { type: integer }
+        role: { $ref: "#/components/schemas/Role" }
+        level: { type: integer }
+        symbols: { type: integer }
+    Device:
+      type: object
+      required: [id, name, enabled, room_id, type, commands, thermal_effect, ir_board]
+      properties:
+        id: { type: integer }
+        name: { type: string }
+        enabled: { type: boolean }
+        room_id: { type: integer }
+        type: { type: string }
+        commands: { type: array, items: { $ref: "#/components/schemas/Command" } }
+        thermal_effect: { $ref: "#/components/schemas/ThermalEffect" }
+        ir_board: { type: string, nullable: true }
+        generation: { type: integer, description: Learning generation (absent while 0) }
+    Options:
+      type: object
+      required: [adaptive, comfort, coordinate, eco]
+      properties:
+        adaptive: { type: boolean }
+        comfort: { type: boolean }
+        coordinate: { type: boolean }
+        eco: { type: boolean }
+    Totals:
+      type: object
+      required: [runtime_s, starts, outside_s, observed_s]
+      properties:
+        runtime_s: { type: integer }
+        starts: { type: integer }
+        outside_s: { type: integer }
+        observed_s: { type: integer }
+    Forecast:
+      type: object
+      required: [minutes, rate, stop]
+      properties:
+        minutes: { type: number }
+        rate: { type: number }
+        stop: { type: boolean }
+    DeviceView:
+      type: object
+      required: [device_id, name, room_id, reason, ir_error, enabled, thermal_effect, tracked, usage,
+                 previous_usage, forecast, mean_on_s, mean_off_s, rebound_c_h, restart_c, assumed_on,
+                 duration_s, verification, guard_s, start_c, off_temp_c, speed, speed_duration_s,
+                 last_command, off_check_s, retries, off_retries, cycles, coast_c, typical_c_h, eta_min,
+                 early_stop, observing, delta_c, rate_c_h]
+      properties:
+        device_id: { type: integer }
+        name: { type: string }
+        room_id: { type: integer }
+        reason: { type: string, description: Why the device is not acting normally ("" if nothing) }
+        ir_error: { type: boolean }
+        enabled: { type: boolean }
+        thermal_effect: { $ref: "#/components/schemas/ThermalEffect" }
+        tracked: { type: boolean, description: The power state is known }
+        usage: { $ref: "#/components/schemas/Totals" }
+        previous_usage: { allOf: [{ $ref: "#/components/schemas/Totals" }], nullable: true }
+        forecast: { allOf: [{ $ref: "#/components/schemas/Forecast" }], nullable: true }
+        mean_on_s: { type: integer }
+        mean_off_s: { type: integer }
+        rebound_c_h: { type: number }
+        restart_c: { type: number }
+        assumed_on: { type: boolean }
+        duration_s: { type: integer }
+        verification:
+          type: string
+          description: |
+            OFF, STARTING, WORKING, IMPROVING, MONITORING, RETRYING, WARNING, SUSPECT,
+            NO_RESPONSE, OPPOSITE, UNVERIFIED, AT_TARGET, OFF_SETTLING, OFF_CHECKING,
+            OFF_RETRYING, OFF_WARNING
+        guard_s: { type: integer, description: Seconds until the minimum cycle allows the next power command }
+        start_c: { type: number, nullable: true }
+        off_temp_c: { type: number, nullable: true }
+        speed: { type: integer }
+        speed_duration_s: { type: integer }
+        last_command: { type: string }
+        off_check_s: { type: integer }
+        retries: { type: integer }
+        off_retries: { type: integer }
+        cycles: { type: integer }
+        coast_c: { type: number }
+        typical_c_h: { type: number }
+        eta_min: { type: number }
+        early_stop: { type: boolean }
+        observing: { type: boolean }
+        delta_c: { type: number, nullable: true }
+        rate_c_h: { type: number }
+    ControlStatus:
+      type: object
+      required: [options, effective_targets, enabled, rooms, interval_s, devices]
+      properties:
+        options: { $ref: "#/components/schemas/Options" }
+        effective_targets:
+          type: object
+          description: Room id -> target after the comfort adjustment
+          additionalProperties: { type: number }
+        enabled: { type: boolean }
+        rooms:
+          type: object
+          description: Room id -> recent history
+          additionalProperties:
+            type: object
+            required: [history_c, checking_jump]
+            properties:
+              history_c: { type: array, items: { type: number }, nullable: true }
+              checking_jump: { type: boolean }
+        interval_s: { type: integer }
+        devices: { type: array, items: { $ref: "#/components/schemas/DeviceView" } }
+
+    Config:
+      type: object
+      required: [interval_s, history, boards, control]
+      properties:
+        source: { type: string, description: The file loaded ("" for defaults) }
+        interval_s: { type: integer }
+        history:
+          type: object
+          properties:
+            days: { type: integer }
+        boards:
+          type: object
+          properties:
+            sensor_stale_s: { type: number }
+            send_timeout_s: { type: number }
+            learn_timeout_s: { type: number }
+        control: { $ref: "#/components/schemas/ControlParams" }
+    ControlParams:
+      type: object
+      required: [timing, band, comfort, fan]
+      properties:
+        timing:
+          type: object
+          properties:
+            min_cycle_s: { type: number }
+            fan_after_cooling_s: { type: number }
+            off_verify_s: { type: number }
+            ir_gap_s: { type: number }
+        band:
+          type: object
+          properties:
+            restart_c: { type: number }
+            jump_c: { type: number }
+            jump_confirm_c: { type: number }
+            target_min_c: { type: number }
+            target_max_c: { type: number }
+        comfort:
+          type: object
+          properties:
+            humid_pct: { type: number }
+            humid_offset_c: { type: number }
+            muggy_pct: { type: number }
+            muggy_offset_c: { type: number }
+            dry_pct: { type: number }
+            dry_offset_c: { type: number }
+        fan:
+          type: object
+          properties:
+            speed_c: { type: array, items: { type: number }, minItems: 3, maxItems: 3 }
+            humid_pct: { type: number }
+            hold_c: { type: number }
+            hold_pct: { type: number }
+            eco_near_c: { type: number }
+
+    Page:
+      type: object
+      required: [from_ms, to_ms, limit, truncated, rows]
+      properties:
+        from_ms: { type: integer }
+        to_ms: { type: integer }
+        limit: { type: integer }
+        truncated: { type: boolean, description: More rows exist; continue from the last ts_ms }
+        rows: { type: array, items: { type: object } }
+    Flag: { type: integer, enum: [0, 1] }
+    RoomSampleRow:
+      type: object
+      required: [ts_ms, room_id, valid, target_c, room_enabled, control_enabled, checking_jump]
+      properties:
+        ts_ms: { type: integer }
+        room_id: { type: integer }
+        sensor_board: { type: string, nullable: true }
+        valid: { $ref: "#/components/schemas/Flag" }
+        temp_c: { type: number, nullable: true }
+        humidity_pct: { type: number, nullable: true }
+        age_s: { type: integer, nullable: true }
+        target_c: { type: number }
+        effective_target_c: { type: number, nullable: true }
+        room_enabled: { $ref: "#/components/schemas/Flag" }
+        control_enabled: { $ref: "#/components/schemas/Flag" }
+        checking_jump: { $ref: "#/components/schemas/Flag" }
+    DeviceSampleRow:
+      type: object
+      required: [ts_ms, device_id, room_id, thermal_effect, enabled, tracked, assumed_on, speed, verification,
+                 reason, ir_error, duration_s, last_command, retries, off_retries, cycles, rate_c_h,
+                 typical_c_h, coast_c, restart_c, eta_min, runtime_s, starts]
+      properties:
+        ts_ms: { type: integer }
+        device_id: { type: integer }
+        room_id: { type: integer }
+        thermal_effect: { $ref: "#/components/schemas/ThermalEffect" }
+        enabled: { $ref: "#/components/schemas/Flag" }
+        tracked: { $ref: "#/components/schemas/Flag" }
+        assumed_on: { $ref: "#/components/schemas/Flag" }
+        speed: { type: integer }
+        verification: { type: string }
+        reason: { type: string }
+        ir_error: { $ref: "#/components/schemas/Flag" }
+        duration_s: { type: integer }
+        last_command: { type: string }
+        retries: { type: integer }
+        off_retries: { type: integer }
+        cycles: { type: integer }
+        rate_c_h: { type: number }
+        typical_c_h: { type: number }
+        coast_c: { type: number }
+        restart_c: { type: number }
+        eta_min: { type: number }
+        delta_c: { type: number, nullable: true }
+        start_c: { type: number, nullable: true }
+        forecast_min: { type: number, nullable: true }
+        runtime_s: { type: integer }
+        starts: { type: integer }
+    TransmissionRow:
+      type: object
+      required: [ts_ms, device_id, room_id, label, role, level, source, ok, error, latency_ms]
+      properties:
+        ts_ms: { type: integer }
+        device_id: { type: integer }
+        room_id: { type: integer }
+        board_id: { type: string, nullable: true }
+        label: { type: string }
+        role: { $ref: "#/components/schemas/Role" }
+        level: { type: integer }
+        source: { type: string, enum: [auto, manual] }
+        ok: { $ref: "#/components/schemas/Flag" }
+        error: { type: string }
+        latency_ms: { type: integer }
+        temp_c: { type: number, nullable: true }
+    TelemetryRow:
+      type: object
+      required: [ts_ms, board_id, ok, raw]
+      properties:
+        ts_ms: { type: integer }
+        board_id: { $ref: "#/components/schemas/BoardId" }
+        ok: { $ref: "#/components/schemas/Flag" }
+        temp_c: { type: number, nullable: true }
+        humidity_pct: { type: number, nullable: true }
+        raw: { type: object, additionalProperties: true, description: The board's telemetry payload }
+    BoardStatusRow:
+      type: object
+      required: [ts_ms, board_id, online]
+      properties:
+        ts_ms: { type: integer }
+        board_id: { $ref: "#/components/schemas/BoardId" }
+        online: { $ref: "#/components/schemas/Flag" }
+    EventRow:
+      type: object
+      required: [ts_ms, message]
+      properties:
+        ts_ms: { type: integer }
+        message: { type: string }

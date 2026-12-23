@@ -2,7 +2,9 @@
 
 ESP32-C3 boards (`src/`) that read temperature and humidity and learn and send IR. They have no control logic.
 A Linux controller (`controller/`, Go) runs the control loop and a JSON API. They talk over MQTT (`docs/mqtt.md`).
-The frontend is a separate app that only talks to the API (`docs/api.md`).
+The frontend is a separate app that only talks to the API.
+`docs/api.md` describes it, with live updates over Server-Sent Events.
+The OpenAPI spec is served at `/api/openapi.yaml`.
 Board wiring: `docs/wiring.md`.
 
 ## Run the broker and controller

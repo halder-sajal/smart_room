@@ -1,5 +1,14 @@
 # Controller HTTP API
 
+The machine-readable spec is `controller/internal/api/openapi.yaml`, served at `GET /api/openapi.yaml`.
+The tests require every route the server registers to appear in it.
+They also check every response the API tests receive against it, and fail if any operation lacks a tested success response.
+To generate frontend types:
+
+```sh
+npx openapi-typescript http://<host>:8080/api/openapi.yaml -o src/api.d.ts
+```
+
 Everything is JSON under `/api/`. Send POST bodies with `Content-Type: application/json`, at most 4 KiB.
 
 Errors come back as `{"error": "<message for the user>"}`:
@@ -100,3 +109,21 @@ They return `{from_ms, to_ms, limit, truncated, rows}`, with rows oldest first. 
 | `GET /api/history/events` | the activity list |
 | `GET /api/history/stats` | `{schema_version, rows: {table: count}, bytes}` |
 | `GET /api/export.db` | a consistent copy of the whole database (`application/vnd.sqlite3`) |
+
+## Live updates
+
+`GET /api/stream` is a Server-Sent Events stream. Open it with `new EventSource("/api/stream")`. Each event has a JSON `data` line:
+
+| Event | When | Data |
+|---|---|---|
+| `hello` | on connect | `{interval_s}` |
+| `status` | after every 30 s pass and every manual fire or correction | same as `GET /api/control/status` |
+| `activity` | an activity entry | `{message, ts_ms}` |
+| `changed` | a resource was modified | `{resource}`, e.g. `rooms/1/target`: refetch it |
+| `telemetry` | a board reported (~15 s) | `{board_id, ts_ms, ok, temp_c, humidity_pct}` |
+| `board` | a board went online or offline | `{board_id, ts_ms, online}` |
+
+A `: ping` comment comes every 15 s.
+If a client falls behind, the server closes its stream rather than slowing others down.
+EventSource reconnects after 3 s, so refetch what the page shows on every `open`.
+At most 100 streams can be open at once.

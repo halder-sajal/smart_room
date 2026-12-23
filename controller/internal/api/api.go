@@ -4,6 +4,7 @@
 package api
 
 import (
+	_ "embed"
 	"encoding/json"
 	"errors"
 	"io"
@@ -22,9 +23,12 @@ const maxBody = 4096
 
 var boardID = regexp.MustCompile(`^[0-9a-f]{12}$`)
 
+//go:embed openapi.yaml
+var OpenAPI []byte
+
 type Server struct {
 	m           *model.Model
-	config      any
+	patterns    []string // every registered pattern, checked against openapi.yaml
 	corsOrigins map[string]bool
 	mux         *http.ServeMux
 }
@@ -41,9 +45,6 @@ func New(m *model.Model, corsOrigins []string) *Server {
 	s.routes()
 	return s
 }
-
-// SetConfig publishes the effective configuration at GET /api/config.
-func (s *Server) SetConfig(c any) { s.config = c }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if origin := r.Header.Get("Origin"); origin != "" && (s.corsOrigins[origin] || s.corsOrigins["*"]) {
@@ -146,8 +147,17 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 
 type handler func(r *http.Request, b body) (any, error)
 
+// raw registers a handler that writes its own response.
+func (s *Server) raw(pattern string, h http.HandlerFunc) {
+	s.patterns = append(s.patterns, pattern)
+	s.mux.HandleFunc(pattern, h)
+}
+
+// Routes lists the registered "METHOD /path" patterns.
+func (s *Server) Routes() []string { return append([]string(nil), s.patterns...) }
+
 func (s *Server) handle(pattern string, h handler) {
-	s.mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
+	s.raw(pattern, func(w http.ResponseWriter, r *http.Request) {
 		b, err := readBody(r)
 		var result any
 		if err == nil {
@@ -199,12 +209,22 @@ func (s *Server) routes() {
 	})
 	s.handle("GET /api/health", func(*http.Request, body) (any, error) { return ok, nil })
 	s.handle("GET /api/config", func(*http.Request, body) (any, error) {
-		if s.config == nil {
-			return map[string]any{"control": s.m.Settings().Params}, nil
-		}
-		return s.config, nil
+		st := m.Settings() // never includes the MQTT password
+		return map[string]any{
+			"source":     st.Source,
+			"interval_s": int(model.Interval.Seconds()),
+			"history":    map[string]int{"days": st.HistoryDays},
+			"boards": map[string]float64{"sensor_stale_s": st.SensorStale.Seconds(),
+				"send_timeout_s": st.SendTimeout.Seconds(), "learn_timeout_s": st.LearnTimeout.Seconds()},
+			"control": st.Params,
+		}, nil
 	})
 	s.historyRoutes()
+	s.raw("GET /api/stream", s.stream)
+	s.raw("GET /api/openapi.yaml", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/yaml")
+		w.Write(OpenAPI)
+	})
 
 	// control
 	s.handle("GET /api/control/enabled", func(*http.Request, body) (any, error) {

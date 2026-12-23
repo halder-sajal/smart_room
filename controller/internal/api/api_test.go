@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bufio"
 	"context"
 	"encoding/binary"
 	"encoding/json"
@@ -22,9 +23,10 @@ import (
 const B1 = "a0b1c2d3e4f5"
 
 type boards struct {
-	mu    sync.Mutex
-	sends int
-	learn chan struct{} // when set, learn waits for it or the request context
+	mu     sync.Mutex
+	sends  int
+	sendOK bool
+	learn  chan struct{} // when set, learn waits for it or the request context
 }
 
 func (*boards) Online(id string) bool { return id == B1 }
@@ -57,7 +59,11 @@ func (b *boards) Request(ctx context.Context, _, command string, _ map[string]an
 	case "send":
 		b.mu.Lock()
 		b.sends++
+		ok := b.sendOK
 		b.mu.Unlock()
+		if ok {
+			return map[string]any{"ok": true}, nil
+		}
 		return nil, &bridge.BoardError{Code: "tx_failed"}
 	}
 	return map[string]any{"ok": true}, nil
@@ -100,7 +106,7 @@ func callRaw(t *testing.T, ts *httptest.Server, method, path, body string, want 
 	if body != "" {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	res, err := http.DefaultClient.Do(req)
+	res, err := client.Do(req) // validates the response against openapi.yaml
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -282,7 +288,13 @@ func TestHistoryAndExport(t *testing.T) {
 	if string(raw[:16]) != "SQLite format 3\x00" {
 		t.Fatalf("export is not a database: %q", raw[:16])
 	}
-	if entries, _ := os.ReadDir(m.Dir()); len(entries) != 3 { // db, -wal, -shm
+	// The handler removes its snapshot right after the client has the body.
+	entries, _ := os.ReadDir(m.Dir())
+	for deadline := time.Now().Add(3 * time.Second); len(entries) != 3 && time.Now().Before(deadline); {
+		time.Sleep(20 * time.Millisecond)
+		entries, _ = os.ReadDir(m.Dir())
+	}
+	if len(entries) != 3 { // db, -wal, -shm
 		for _, e := range entries {
 			t.Log(e.Name())
 		}
@@ -297,4 +309,140 @@ func TestConfigEndpoint(t *testing.T) {
 	if timing["min_cycle_s"] != 300.0 {
 		t.Fatalf("config %v", c)
 	}
+}
+
+type sse struct{ typ, data string }
+
+func readEvents(t *testing.T, r *bufio.Reader, n int) []sse {
+	t.Helper()
+	var out []sse
+	var cur sse
+	for len(out) < n {
+		line, err := r.ReadString('\n')
+		if err != nil {
+			t.Fatalf("stream ended: %v (have %v)", err, out)
+		}
+		line = strings.TrimRight(line, "\n")
+		switch {
+		case strings.HasPrefix(line, "event: "):
+			cur.typ = line[7:]
+		case strings.HasPrefix(line, "data: "):
+			cur.data = line[6:]
+		case line == "" && cur.typ != "":
+			out = append(out, cur)
+			cur = sse{}
+		}
+	}
+	return out
+}
+
+func TestStream(t *testing.T) {
+	ts, _, m := serverModel(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, "GET", ts.URL+"/api/stream", nil)
+	req.Header.Set("Origin", "http://localhost:3000")
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	if res.Header.Get("Content-Type") != "text/event-stream" || res.Header.Get("Access-Control-Allow-Origin") == "" {
+		t.Fatalf("headers %v", res.Header)
+	}
+	r := bufio.NewReader(res.Body)
+	if ev := readEvents(t, r, 1); ev[0].typ != "hello" {
+		t.Fatal(ev)
+	}
+	call(t, ts, "POST", "/api/boards/"+B1+"/adopt", `{"name":"Hall"}`, 200)
+	got := readEvents(t, r, 2) // activity, then changed
+	if got[0].typ != "activity" || got[1].typ != "changed" || !strings.Contains(got[1].data, "boards/"+B1+"/adopt") {
+		t.Fatalf("events %v", got)
+	}
+	m.Recorder().Telemetry(time.Now(), B1, map[string]any{"ok": true, "t": 22.5, "rh": 40.0})
+	m.Recorder().BoardStatus(time.Now(), B1, false)
+	got = readEvents(t, r, 2)
+	if got[0].typ != "telemetry" || !strings.Contains(got[0].data, `"temp_c":22.5`) || got[1].typ != "board" ||
+		!strings.Contains(got[1].data, `"online":false`) {
+		t.Fatalf("board events %v", got)
+	}
+	m.Sample()
+	for _, ev := range readEvents(t, r, 1) {
+		var st map[string]any
+		if ev.typ != "status" || json.Unmarshal([]byte(ev.data), &st) != nil || st["interval_s"] != 30.0 {
+			t.Fatalf("status event %v", ev)
+		}
+	}
+	if m.Live().Subscribers() != 1 {
+		t.Fatal("subscriber count")
+	}
+	cancel()
+	deadline := time.Now().Add(2 * time.Second)
+	for m.Live().Subscribers() != 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if m.Live().Subscribers() != 0 {
+		t.Fatal("subscriber not removed after the client left")
+	}
+}
+
+// Every remaining operation's success path, over HTTP and checked against openapi.yaml.
+func TestEveryOperation(t *testing.T) {
+	ts, fb, m := serverModel(t)
+	fb.sendOK = true
+	call(t, ts, "GET", "/api/health", "", 200)
+	call(t, ts, "GET", "/api/control/enabled", "", 200)
+	call(t, ts, "POST", "/api/boards/"+B1+"/adopt", `{"name":"Hall"}`, 200)
+	if b := call(t, ts, "POST", "/api/boards/"+B1+"/name", `{"name":"Lobby"}`, 200); b["name"] != "Lobby" {
+		t.Fatal(b)
+	}
+	call(t, ts, "POST", "/api/boards/"+B1+"/identify", "", 200)
+	call(t, ts, "POST", "/api/rooms", `{"name":"Living"}`, 200)
+	var rooms []map[string]any
+	json.Unmarshal(callRaw(t, ts, "GET", "/api/rooms", "", 200), &rooms)
+	if len(rooms) != 1 || rooms[0]["sensor_board"] != nil {
+		t.Fatal(rooms)
+	}
+	if r := call(t, ts, "POST", "/api/rooms/1/sensor", `{"board":"`+B1+`"}`, 200); r["sensor_board"] != B1 {
+		t.Fatal(r)
+	}
+	if r := call(t, ts, "POST", "/api/rooms/1/enabled", `{"enabled":false}`, 200); r["enabled"] != false {
+		t.Fatal(r)
+	}
+	call(t, ts, "POST", "/api/rooms/1/enabled", `{"enabled":true}`, 200)
+	if r := call(t, ts, "POST", "/api/rooms/1/manual_locked", `{"locked":true}`, 200); r["manual_locked"] != true {
+		t.Fatal(r)
+	}
+	call(t, ts, "POST", "/api/rooms/1/manual_locked", `{"locked":false}`, 200)
+
+	call(t, ts, "POST", "/api/devices", `{"name":"AC","room_id":1}`, 200)
+	if d := call(t, ts, "POST", "/api/devices/2/ir_board", `{"board":null}`, 200); d["ir_board"] != nil {
+		t.Fatal(d)
+	}
+	call(t, ts, "POST", "/api/devices/2/ir_board", `{"board":"`+B1+`"}`, 200)
+	if d := call(t, ts, "POST", "/api/devices/2/enabled", `{"enabled":false}`, 200); d["enabled"] != false {
+		t.Fatal(d)
+	}
+	call(t, ts, "POST", "/api/devices/2/enabled", `{"enabled":true}`, 200)
+	call(t, ts, "POST", "/api/devices/2/learn", `{"label":"on"}`, 200)
+	call(t, ts, "POST", "/api/devices/2/commands/on/role", `{"role":"power_on"}`, 200)
+	call(t, ts, "POST", "/api/devices/2/fire", `{"label":"on"}`, 200)
+	call(t, ts, "POST", "/api/devices/2/state", `{"on":false}`, 200)
+	if d := call(t, ts, "POST", "/api/devices/2/reset_learning", "", 200); d["generation"] != 1.0 {
+		t.Fatal(d)
+	}
+	m.Recorder().BoardStatus(time.Now(), B1, true)
+	m.Store().Flush()
+	if h := call(t, ts, "GET", "/api/devices/2/transmissions", "", 200); len(h["rows"].([]any)) != 1 {
+		t.Fatal(h)
+	}
+	if h := call(t, ts, "GET", "/api/transmissions", "", 200); len(h["rows"].([]any)) != 1 {
+		t.Fatal(h)
+	}
+	if h := call(t, ts, "GET", "/api/boards/"+B1+"/status_history", "", 200); len(h["rows"].([]any)) != 1 {
+		t.Fatal(h)
+	}
+	call(t, ts, "DELETE", "/api/devices/2", "", 200)
+	call(t, ts, "POST", "/api/rooms/1/sensor", `{"board":""}`, 200)
+	call(t, ts, "DELETE", "/api/boards/"+B1, "", 200)
 }

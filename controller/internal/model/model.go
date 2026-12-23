@@ -23,6 +23,7 @@ import (
 	"miniclimate/internal/control"
 	"miniclimate/internal/home"
 	"miniclimate/internal/ir"
+	"miniclimate/internal/live"
 	"miniclimate/internal/store"
 )
 
@@ -34,6 +35,7 @@ const (
 	MaxEvents        = 200
 	Interval         = 30 * time.Second // fixed: the algorithm's windows count samples
 	sampleConcurrent = 32
+	MaxLiveClients   = 100
 )
 
 // UserError is a rejected request (HTTP 400). Other errors are 503.
@@ -72,13 +74,18 @@ type Frames interface {
 
 // Settings are the tunables of a model (config.yml).
 type Settings struct {
-	Params       control.Params `json:"control"`
-	SendTimeout  time.Duration  `json:"-"`
-	LearnTimeout time.Duration  `json:"-"`
+	Params       control.Params
+	SendTimeout  time.Duration
+	LearnTimeout time.Duration
+	// Reported by GET /api/config only (they are applied elsewhere).
+	SensorStale time.Duration
+	HistoryDays int
+	Source      string // the config file loaded, "" for defaults
 }
 
 func DefaultSettings() Settings {
-	return Settings{Params: control.DefaultParams(), SendTimeout: 5 * time.Second, LearnTimeout: 15 * time.Second}
+	return Settings{Params: control.DefaultParams(), SendTimeout: 5 * time.Second, LearnTimeout: 15 * time.Second,
+		SensorStale: 60 * time.Second}
 }
 
 type Model struct {
@@ -86,6 +93,7 @@ type Model struct {
 	Echo func(string)
 
 	settings Settings
+	live     *live.Hub
 
 	dir    string
 	boards Boards
@@ -134,7 +142,7 @@ func OpenWith(dir string, boards Boards, clock control.Clock, settings Settings)
 	if err := settings.Params.Validate(); err != nil {
 		return nil, err
 	}
-	m := &Model{settings: settings, dir: dir, boards: boards, clock: clock, wall: time.Now, manual: map[int]bool{},
+	m := &Model{settings: settings, live: live.New(MaxLiveClients, 256), dir: dir, boards: boards, clock: clock, wall: time.Now, manual: map[int]bool{},
 		rooms: map[int]*roomCtl{}, targets: map[string]float64{}}
 	db, err := store.Open(filepath.Join(dir, DBName), m.Log)
 	if err != nil {
@@ -215,9 +223,11 @@ func (m *Model) Log(msg string) {
 	if m.Echo != nil {
 		m.Echo(msg)
 	}
+	at := m.wall()
 	if m.db != nil {
-		m.db.Event(m.wall(), msg)
+		m.db.Event(at, msg)
 	}
+	m.live.Publish("activity", map[string]any{"message": msg, "ts_ms": at.UnixMilli()})
 	m.eventsMu.Lock()
 	defer m.eventsMu.Unlock()
 	m.events = append([]event{{time.Now(), msg}}, m.events...)
@@ -347,6 +357,7 @@ func (m *Model) Sample() {
 	m.mu.Lock()
 	m.targets = targets
 	m.mu.Unlock()
+	m.publishStatus()
 	m.learnMu.Lock()
 	m.learning.Update(data, m.stateOf, m.clock.Now(), false)
 	m.learnMu.Unlock()
@@ -498,7 +509,35 @@ func (m *Model) mutate(what string, f func(d *home.Data, fx *effects) error) err
 		}
 	}
 	m.Log("Updated " + what)
+	m.live.Publish("changed", map[string]string{"resource": what})
 	return nil
+}
+
+// publishStatus pushes the control status, if anyone is listening.
+func (m *Model) publishStatus() {
+	if m.live.Subscribers() > 0 {
+		m.live.Publish("status", m.Status())
+	}
+}
+
+// Live is the event stream for browsers.
+func (m *Model) Live() *live.Hub { return m.live }
+
+// Recorder records board history and pushes it live (give it to the bridge).
+func (m *Model) Recorder() bridge.Recorder { return recorder{m} }
+
+type recorder struct{ m *Model }
+
+func (r recorder) Telemetry(at time.Time, board string, body map[string]any) {
+	r.m.db.Telemetry(at, board, body)
+	ok, _ := body["ok"].(bool)
+	r.m.live.Publish("telemetry", map[string]any{"board_id": board, "ts_ms": at.UnixMilli(), "ok": ok,
+		"temp_c": body["t"], "humidity_pct": body["rh"]})
+}
+
+func (r recorder) BoardStatus(at time.Time, board string, online bool) {
+	r.m.db.BoardStatus(at, board, online)
+	r.m.live.Publish("board", map[string]any{"board_id": board, "ts_ms": at.UnixMilli(), "online": online})
 }
 
 func nameOf(s string) (string, error) {
@@ -1194,20 +1233,28 @@ func (m *Model) Fire(id int, label string) error {
 	}
 	temp := m.reading(r).TempC
 	rc := m.room(r.ID)
-	rc.mu.Lock()
-	defer rc.mu.Unlock()
-	m.manualMu.Lock()
-	m.manual[dev.ID] = true
-	m.manualMu.Unlock()
-	defer func() {
-		m.manualMu.Lock()
-		delete(m.manual, dev.ID)
-		m.manualMu.Unlock()
+	err = func() error {
+		rc.mu.Lock()
+		defer rc.mu.Unlock()
+		m.setManual(dev.ID, true)
+		defer m.setManual(dev.ID, false) // runs before the unlock
+		return rc.c.Manual(dev, r, cmd, temp, data.Enabled)
 	}()
-	if err := rc.c.Manual(dev, r, cmd, temp, data.Enabled); err != nil {
+	m.publishStatus() // the estimate changed, even after a failed send
+	if err != nil {
 		return userErr("%s", err.Error())
 	}
 	return nil
+}
+
+func (m *Model) setManual(id int, on bool) {
+	m.manualMu.Lock()
+	defer m.manualMu.Unlock()
+	if on {
+		m.manual[id] = true
+	} else {
+		delete(m.manual, id)
+	}
 }
 
 // CorrectState records the appliance's real power state without sending IR.
@@ -1224,5 +1271,6 @@ func (m *Model) CorrectState(id int, on bool) error {
 	temp := m.reading(r).TempC
 	m.stateOf(dev, func(s *control.State) { s.Power(on, temp, m.clock.Now()) })
 	m.Log(dev.Name + " · estimate corrected")
+	m.publishStatus()
 	return nil
 }

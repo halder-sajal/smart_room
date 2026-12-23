@@ -34,7 +34,8 @@ func parseTime(v string, def time.Time) (time.Time, error) {
 // window reads ?from=&to=&limit= (default: the last 24 h, 5000 rows).
 func window(r *http.Request) (from, to time.Time, limit int, err error) {
 	q := r.URL.Query()
-	if to, err = parseTime(q.Get("to"), time.Now()); err != nil {
+	// to is exclusive; the default includes rows written this millisecond.
+	if to, err = parseTime(q.Get("to"), time.Now().Add(time.Millisecond)); err != nil {
 		return
 	}
 	if from, err = parseTime(q.Get("from"), to.Add(-24*time.Hour)); err != nil {
@@ -86,7 +87,7 @@ func (s *Server) historyRoutes() {
 
 	// A consistent copy of the whole database, for training and inspection
 	// (open it with sqlite3, pandas, DuckDB, ...).
-	s.mux.HandleFunc("GET /api/export.db", func(w http.ResponseWriter, r *http.Request) {
+	s.raw("GET /api/export.db", func(w http.ResponseWriter, r *http.Request) {
 		db := s.m.Store()
 		db.Flush()
 		// Snapshot next to the database (the image may have no /tmp), and
