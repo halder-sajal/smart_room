@@ -24,6 +24,7 @@ var boardID = regexp.MustCompile(`^[0-9a-f]{12}$`)
 
 type Server struct {
 	m           *model.Model
+	config      any
 	corsOrigins map[string]bool
 	mux         *http.ServeMux
 }
@@ -40,6 +41,9 @@ func New(m *model.Model, corsOrigins []string) *Server {
 	s.routes()
 	return s
 }
+
+// SetConfig publishes the effective configuration at GET /api/config.
+func (s *Server) SetConfig(c any) { s.config = c }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if origin := r.Header.Get("Origin"); origin != "" && (s.corsOrigins[origin] || s.corsOrigins["*"]) {
@@ -194,6 +198,12 @@ func (s *Server) routes() {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "Unknown resource"})
 	})
 	s.handle("GET /api/health", func(*http.Request, body) (any, error) { return ok, nil })
+	s.handle("GET /api/config", func(*http.Request, body) (any, error) {
+		if s.config == nil {
+			return map[string]any{"control": s.m.Settings().Params}, nil
+		}
+		return s.config, nil
+	})
 	s.historyRoutes()
 
 	// control

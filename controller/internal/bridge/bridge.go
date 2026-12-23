@@ -20,9 +20,9 @@ import (
 var boardID = regexp.MustCompile(`^[0-9a-f]{12}$`)
 
 const (
-	StaleAfter = 60 * time.Second // never act on an older reading
-	MaxBoards  = 1000             // cap on boards tracked from the network
-	SendGap    = 500 * time.Millisecond
+	DefaultStaleAfter = 60 * time.Second // never act on an older reading
+	MaxBoards         = 1000             // cap on boards tracked from the network
+	SendGap           = 500 * time.Millisecond
 )
 
 var (
@@ -67,6 +67,9 @@ type Bridge struct {
 	now    func() time.Time
 	log    func(string)
 
+	// StaleAfter: never act on an older reading. Set before use.
+	StaleAfter time.Duration
+
 	mu       sync.Mutex
 	recorder Recorder
 	boards   map[string]*board
@@ -76,7 +79,7 @@ type Bridge struct {
 }
 
 func New(client Client, log func(string)) *Bridge {
-	return &Bridge{client: client, now: time.Now, log: log, boards: map[string]*board{},
+	return &Bridge{StaleAfter: DefaultStaleAfter, client: client, now: time.Now, log: log, boards: map[string]*board{},
 		pending: map[string]*pending{}, sendMu: map[string]*sync.Mutex{}, lastTX: map[string]time.Time{}}
 }
 
@@ -204,7 +207,7 @@ func (b *Bridge) Reading(id string) home.Reading {
 	age := b.now().Sub(bd.telemetryAt)
 	ok, _ := bd.telemetry["ok"].(bool)
 	t, isNum := number(bd.telemetry["t"])
-	if !ok || !isNum || age > StaleAfter || t < -40 || t > 85 {
+	if !ok || !isNum || age > b.StaleAfter || t < -40 || t > 85 {
 		return home.Reading{}
 	}
 	r := home.Reading{Valid: true, TempC: home.Ptr(roundTo(t, 2)), AgeS: home.Ptr(int(age.Seconds()))}

@@ -20,6 +20,7 @@ type Learned struct {
 // State is the controller's estimate for one device. IR is one-way, so
 // on/off is an assumption verified only by temperature movement.
 type State struct {
+	band   float64 // restart band from the controller's parameters
 	Effect string
 	Last   float64 // time of the last power change, gates the 5 min minimum cycle
 	Usage  Usage
@@ -107,15 +108,19 @@ func (s *State) Power(on bool, t *float64, now float64) {
 }
 
 func (s *State) restartBand() float64 {
+	band := s.band
+	if band == 0 {
+		band = .75 // a state used outside a Controller
+	}
 	if !s.Adaptive || s.Cycles < 2 || s.RestS == 0 {
-		return .75
+		return band
 	}
 	// Anticipate up to one tick of fast rebound, never widen the band.
 	// For short cycles, Eco defers that optional pre-start to the normal limit.
 	if s.Eco && (s.RunS < 600 || s.RestS < 600) {
-		return .75
+		return band
 	}
-	return .75 - math.Min(.1, s.Rebound/120)
+	return band - math.Min(.1, s.Rebound/120)
 }
 
 func (s *State) slope() float64 {

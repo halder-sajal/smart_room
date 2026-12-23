@@ -577,3 +577,39 @@ func TestHistoryRecorded(t *testing.T) {
 		t.Fatalf("events %v", ev)
 	}
 }
+
+func TestSettings(t *testing.T) {
+	bad := DefaultSettings()
+	bad.Params.Timing.MinCycleS = 10
+	if _, err := OpenWith(t.TempDir(), newFakeBoards(), &clock{}, bad); err == nil {
+		t.Fatal("invalid params accepted")
+	}
+	s := DefaultSettings()
+	s.Params.Band.TargetMaxC = 26
+	s.LearnTimeout = 25 * time.Second
+	fb := newFakeBoards(B1)
+	fb.reply = func(request) (map[string]any, error) {
+		return map[string]any{"ok": true, "symbols": validFrame()}, nil
+	}
+	m, err := OpenWith(t.TempDir(), fb, &clock{t: 1000}, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	must[home.Board](t)(m.AdoptBoard(B1, "b"))
+	r := must[RoomView](t)(m.CreateRoom("R", home.Ptr(B1)))
+	for i := 0; i < 10; i++ {
+		r = must[RoomView](t)(m.AdjustTarget(r.ID, 1))
+	}
+	if r.TargetC != 26 {
+		t.Fatalf("target clamp from settings: %v", r.TargetC)
+	}
+	d := must[home.Device](t)(m.CreateDevice(r.ID, "AC", "", nil))
+	must[home.Device](t)(m.Learn(context.Background(), d.ID, "on"))
+	if got := fb.sent("learn")[0].payload["timeout_ms"]; got != int64(25000) {
+		t.Fatalf("learn timeout sent to the board: %v", got)
+	}
+	if m.Settings().Params.Band.TargetMaxC != 26 {
+		t.Fatal("settings")
+	}
+}

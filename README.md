@@ -20,14 +20,22 @@ docker run --rm -v "$PWD/broker/config:/c" eclipse-mosquitto:2 sh -c \
    mosquitto_passwd -b /c/passwd board $BOARD_MQTT_PASSWORD && chown 1883:1883 /c/passwd && chmod 0700 /c/passwd"
 ```
 
-To call the API from a browser on another origin (e.g. a Next.js dev server), set
-`CORS_ORIGINS=http://localhost:3000` in `.env`. A comma-separated list is allowed.
+Tunables live in `controller/config.yml`. Edit it, then run `docker compose restart controller`. Every value is listed at its default with its allowed range:
+- control timing: minimum cycle, off-verification and IR gap,
+- the restart band and jump filter,
+- the comfort humidity steps and the fan ladder,
+- board timeouts, history retention, ports and CORS.
+
+A typo or an out-of-range value stops the controller with a message naming the key.
+The 30 s loop interval is fixed. `GET /api/config` shows the values in effect.
+
+To call the API from a browser on another origin (e.g. a Next.js dev server), set `http.cors_origins`, or set `CORS_ORIGINS=http://localhost:3000` in `.env`.
 
 Controller state lives in one SQLite database, `controller/data/miniclimate.db` (`docs/data.md`).
 It holds configuration, learned IR frames, learned cycle summaries, and the full history of readings,
 decisions and IR sends, kept for inspection and model training.
 Download a consistent copy with `curl -o miniclimate.db http://<host>:8080/api/export.db`.
-Set `HISTORY_DAYS` in `.env` to cap how long history is kept. The default keeps everything.
+Set `history.days` (or `HISTORY_DAYS` in `.env`) to cap how long history is kept. The default keeps everything.
 Auto control always starts off after a restart.
 
 ## Flash a board

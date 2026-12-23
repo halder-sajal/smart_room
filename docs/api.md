@@ -15,6 +15,7 @@ Ids: rooms and devices use integers from one shared sequence. Boards use 12 lowe
 | Method and path | Returns |
 |---|---|
 | `GET /api/health` | `{"ok": true}` |
+| `GET /api/config` | the settings in effect: `{source, interval_s, history, boards, control}`, never the password |
 | `GET /api/boards` | `[{id, name, adopted, online, info, reading, sensor_for: [room ids], ir_for: [device ids]}]` |
 | `GET /api/rooms` | `[{id, name, enabled, target_c, manual_locked, sensor_board, reading}]` |
 | `GET /api/rooms/{id}` | one room |

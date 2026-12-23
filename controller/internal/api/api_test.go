@@ -289,3 +289,12 @@ func TestHistoryAndExport(t *testing.T) {
 		t.Fatal("export left files behind")
 	}
 }
+
+func TestConfigEndpoint(t *testing.T) {
+	ts, _ := server(t)
+	c := call(t, ts, "GET", "/api/config", "", 200)
+	timing := c["control"].(map[string]any)["timing"].(map[string]any)
+	if timing["min_cycle_s"] != 300.0 {
+		t.Fatalf("config %v", c)
+	}
+}

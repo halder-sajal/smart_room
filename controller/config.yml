@@ -1,0 +1,62 @@
+# MiniClimate controller settings. Every value shown is the default; delete a
+# line to fall back to it. Unknown keys are refused at startup, and so are
+# values outside the allowed ranges (the controller will not start).
+#
+# Environment variables override: MQTT_HOST, MQTT_PORT, MQTT_USER, HTTP_PORT,
+# CORS_ORIGINS (comma separated), STATE_DIR, HISTORY_DAYS.
+# The MQTT password is only read from MQTT_PASSWORD, never from this file.
+#
+# The control loop runs every 30 s. That is fixed: its trend and history
+# windows are counted in samples.
+
+mqtt:
+  host: localhost
+  port: 1883
+  user: controller
+
+http:
+  port: 8080
+  # Browser origins allowed to call the API directly, e.g. a Next.js dev server.
+  cors_origins: []          # e.g. [http://localhost:3000]
+
+state_dir: data
+
+history:
+  days: 0                   # delete history older than this; 0 keeps everything
+
+boards:
+  sensor_stale_s: 60        # never act on an older reading (20-300; boards report every 15 s)
+  send_timeout_s: 5         # wait this long for a board to confirm an IR send (2-30)
+  learn_timeout_s: 15       # how long learning waits for a button press (5-30, firmware limit)
+
+control:
+  timing:
+    min_cycle_s: 300          # minimum time between power commands to a unit (180-3600)
+    fan_after_cooling_s: 300  # room fan keeps circulating this long after the AC stops
+    off_verify_s: 600         # after OFF, watch this long for a missed OFF (>= min_cycle_s)
+    ir_gap_s: 0.5             # gap between two IR sends (0.2-5)
+
+  band:
+    restart_c: 0.75           # a stopped unit restarts this far past the target
+    jump_c: 0.8               # a reading jumping more than this waits for confirmation
+    jump_confirm_c: 0.3       # the confirming reading must be this close to the held one
+    target_min_c: 10          # allowed room targets
+    target_max_c: 32
+
+  # Humidity adjusts the target when the comfort option is on.
+  comfort:
+    humid_pct: 75             # at or above: humid_offset_c
+    humid_offset_c: -0.5
+    muggy_pct: 65             # at or above: muggy_offset_c
+    muggy_offset_c: -0.25
+    dry_pct: 35               # below: dry_offset_c
+    dry_offset_c: 0.25
+
+  # Circulating fans: speed 1/2/3 from these temperatures, one step faster
+  # when the humidity is at or above humid_pct.
+  fan:
+    speed_c: [24, 26, 28]
+    humid_pct: 70
+    hold_c: 0.2               # hysteresis before slowing down
+    hold_pct: 2               # humidity hysteresis
+    eco_near_c: 0.25          # eco: one tier lower this close to target

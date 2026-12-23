@@ -12,6 +12,8 @@ type Config struct {
 	User     string
 	Password string
 	ClientID string
+	// StaleAfter: never act on an older reading (default 60 s).
+	StaleAfter time.Duration
 }
 
 type pahoClient struct{ c mqtt.Client }
@@ -29,6 +31,9 @@ func (p pahoClient) Publish(topic string, qos byte, retain bool, payload []byte)
 // Connect starts a paho client that reconnects forever and feeds the bridge.
 func Connect(cfg Config, log func(string)) *Bridge {
 	b := New(nil, log)
+	if cfg.StaleAfter > 0 {
+		b.StaleAfter = cfg.StaleAfter
+	}
 	opts := mqtt.NewClientOptions().
 		AddBroker(cfg.Broker).
 		SetClientID(cfg.ClientID).

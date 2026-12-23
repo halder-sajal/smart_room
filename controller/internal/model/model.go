@@ -32,9 +32,7 @@ const (
 	MaxBoards        = 1000
 	MaxCommands      = 24
 	MaxEvents        = 200
-	Interval         = 30 * time.Second
-	LearnTimeout     = 15 * time.Second
-	SendTimeout      = 5 * time.Second
+	Interval         = 30 * time.Second // fixed: the algorithm's windows count samples
 	sampleConcurrent = 32
 )
 
@@ -72,9 +70,22 @@ type Frames interface {
 	Discard(n int)
 }
 
+// Settings are the tunables of a model (config.yml).
+type Settings struct {
+	Params       control.Params `json:"control"`
+	SendTimeout  time.Duration  `json:"-"`
+	LearnTimeout time.Duration  `json:"-"`
+}
+
+func DefaultSettings() Settings {
+	return Settings{Params: control.DefaultParams(), SendTimeout: 5 * time.Second, LearnTimeout: 15 * time.Second}
+}
+
 type Model struct {
 	// Echo, if set, also receives every activity entry (e.g. log.Print).
 	Echo func(string)
+
+	settings Settings
 
 	dir    string
 	boards Boards
@@ -115,7 +126,15 @@ const DBName = "miniclimate.db"
 // control always starts disabled: settings from a previous run cannot arm a
 // transmitter.
 func Open(dir string, boards Boards, clock control.Clock) (*Model, error) {
-	m := &Model{dir: dir, boards: boards, clock: clock, wall: time.Now, manual: map[int]bool{},
+	return OpenWith(dir, boards, clock, DefaultSettings())
+}
+
+// OpenWith is Open with tunables; settings.Params must be valid.
+func OpenWith(dir string, boards Boards, clock control.Clock, settings Settings) (*Model, error) {
+	if err := settings.Params.Validate(); err != nil {
+		return nil, err
+	}
+	m := &Model{settings: settings, dir: dir, boards: boards, clock: clock, wall: time.Now, manual: map[int]bool{},
 		rooms: map[int]*roomCtl{}, targets: map[string]float64{}}
 	db, err := store.Open(filepath.Join(dir, DBName), m.Log)
 	if err != nil {
@@ -179,6 +198,9 @@ func (m *Model) importLegacy() error {
 	return nil
 }
 
+// Settings are the tunables in effect.
+func (m *Model) Settings() Settings { return m.settings }
+
 // Dir is the state directory.
 func (m *Model) Dir() string { return m.dir }
 
@@ -213,7 +235,7 @@ func (m *Model) room(id int) *roomCtl {
 func (m *Model) roomLocked(id int) *roomCtl {
 	rc := m.rooms[id]
 	if rc == nil {
-		rc = &roomCtl{c: control.New(m.clock, transmitter{m}, m.Log)}
+		rc = &roomCtl{c: control.NewWithParams(&m.settings.Params, m.clock, transmitter{m}, m.Log)}
 		m.rooms[id] = rc
 	}
 	return rc
@@ -245,7 +267,7 @@ func (t transmitter) Transmit(cmd *home.Command, d *home.Device) error {
 	raw, err := m.frames.Load(cmd.Frame)
 	if err == nil {
 		_, err = m.boards.Request(context.Background(), *d.IRBoard, "send",
-			map[string]any{"symbols": ir.Encode(raw), "repeat": 1}, SendTimeout)
+			map[string]any{"symbols": ir.Encode(raw), "repeat": 1}, m.settings.SendTimeout)
 	}
 	m.manualMu.Lock()
 	source := "auto"
@@ -780,7 +802,7 @@ func (m *Model) IdentifyBoard(ctx context.Context, id string) error {
 	if !m.boards.Online(id) {
 		return userErr("Board offline")
 	}
-	_, err := m.boards.Request(ctx, id, "identify", nil, SendTimeout)
+	_, err := m.boards.Request(ctx, id, "identify", nil, m.settings.SendTimeout)
 	return err
 }
 
@@ -867,7 +889,7 @@ func (m *Model) AdjustTarget(id int, delta float64) (RoomView, error) {
 		if delta != -1 && delta != 1 && delta != -.5 && delta != .5 {
 			return userErr("Invalid step")
 		}
-		r.TargetC = min(32, max(10, r.TargetC+delta))
+		r.TargetC = m.settings.Params.ClampTarget(r.TargetC + delta)
 		return nil
 	})
 }
@@ -1111,7 +1133,8 @@ func (m *Model) Learn(ctx context.Context, id int, label string) (home.Device, e
 	if !m.boards.Online(board) {
 		return home.Device{}, userErr("IR board offline")
 	}
-	reply, err := m.boards.Request(ctx, board, "learn", map[string]any{"timeout_ms": LearnTimeout.Milliseconds()}, LearnTimeout+5*time.Second)
+	lt := m.settings.LearnTimeout
+	reply, err := m.boards.Request(ctx, board, "learn", map[string]any{"timeout_ms": lt.Milliseconds()}, lt+5*time.Second)
 	if err != nil {
 		var be *bridge.BoardError
 		if errors.As(err, &be) && be.Code == "timeout" {

@@ -1,10 +1,10 @@
 // Command controller runs the MiniClimate control loop, the MQTT bridge and
 // the JSON API (no web UI; the frontend talks to /api/).
 //
-// Environment: MQTT_HOST, MQTT_PORT, MQTT_USER, MQTT_PASSWORD (required),
-// STATE_DIR (default ./data), HTTP_PORT (default 8080), CORS_ORIGINS
-// (comma separated browser origins allowed to call the API directly),
-// HISTORY_DAYS (delete history older than this; default 0 keeps everything).
+// Settings come from config.yml (or the file named by $CONFIG); see
+// config.example.yml. MQTT_HOST, MQTT_PORT, MQTT_USER, STATE_DIR, HTTP_PORT,
+// CORS_ORIGINS and HISTORY_DAYS override the file. MQTT_PASSWORD is required
+// and only read from the environment.
 package main
 
 import (
@@ -15,31 +15,28 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
-	"strconv"
-	"strings"
 	"sync"
 	"syscall"
 	"time"
 
 	"miniclimate/internal/api"
 	"miniclimate/internal/bridge"
+	"miniclimate/internal/config"
 	"miniclimate/internal/model"
 )
 
-func env(k, def string) string {
-	if v := os.Getenv(k); v != "" {
-		return v
-	}
-	return def
-}
-
 func main() {
 	log.SetFlags(log.LstdFlags | log.Lmsgprefix)
-	password := os.Getenv("MQTT_PASSWORD")
-	if password == "" {
-		log.Fatal("MQTT_PASSWORD is required")
+	cfg, err := config.Load(os.Getenv)
+	if err != nil {
+		log.Fatalf("Invalid configuration:\n%v", err)
 	}
-	dir := env("STATE_DIR", "data")
+	if cfg.Source != "" {
+		log.Printf("Configuration from %s", cfg.Source)
+	} else {
+		log.Print("No config.yml · using defaults")
+	}
+	dir := cfg.StateDir
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		log.Fatal(err)
 	}
@@ -62,13 +59,18 @@ func main() {
 	}
 	host, _ := os.Hostname()
 	b := bridge.Connect(bridge.Config{
-		Broker:   fmt.Sprintf("tcp://%s:%s", env("MQTT_HOST", "localhost"), env("MQTT_PORT", "1883")),
-		User:     env("MQTT_USER", "controller"),
-		Password: password,
-		ClientID: "miniclimate-controller-" + host,
+		Broker:     fmt.Sprintf("tcp://%s:%d", cfg.MQTT.Host, cfg.MQTT.Port),
+		User:       cfg.MQTT.User,
+		Password:   cfg.Password,
+		ClientID:   "miniclimate-controller-" + host,
+		StaleAfter: config.Seconds(cfg.Boards.SensorStaleS),
 	}, func(msg string) { logf(msg) })
 
-	m, err := model.Open(dir, b, model.RealClock())
+	m, err := model.OpenWith(dir, b, model.RealClock(), model.Settings{
+		Params:       cfg.Control,
+		SendTimeout:  config.Seconds(cfg.Boards.SendTimeoutS),
+		LearnTimeout: config.Seconds(cfg.Boards.LearnTimeoutS),
+	})
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -81,14 +83,7 @@ func main() {
 	logMu.Unlock()
 	b.SetRecorder(m.Store())
 
-	keep := time.Duration(0)
-	if v := os.Getenv("HISTORY_DAYS"); v != "" {
-		days, err := strconv.Atoi(v)
-		if err != nil || days < 0 {
-			log.Fatal("HISTORY_DAYS must be a whole number of days (0 keeps everything)")
-		}
-		keep = time.Duration(days) * 24 * time.Hour
-	}
+	keep := time.Duration(cfg.History.Days) * 24 * time.Hour
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -109,16 +104,17 @@ func main() {
 		}()
 	}
 
-	var origins []string
-	if v := os.Getenv("CORS_ORIGINS"); v != "" {
-		origins = strings.Split(v, ",")
-	}
+	handler := api.New(m, cfg.HTTP.CORSOrigins)
+	handler.SetConfig(map[string]any{ // never the password
+		"source": cfg.Source, "interval_s": int(model.Interval.Seconds()), "history": cfg.History,
+		"boards": cfg.Boards, "control": cfg.Control,
+	})
 	srv := &http.Server{
-		Addr:              ":" + env("HTTP_PORT", "8080"),
-		Handler:           api.New(m, origins),
+		Addr:              fmt.Sprintf(":%d", cfg.HTTP.Port),
+		Handler:           handler,
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
-		WriteTimeout:      60 * time.Second, // learn waits up to ~20 s
+		WriteTimeout:      60 * time.Second, // learn waits up to ~35 s
 		IdleTimeout:       120 * time.Second,
 	}
 	go func() {

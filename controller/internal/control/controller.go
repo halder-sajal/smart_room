@@ -30,6 +30,7 @@ type Transmitter interface {
 const transferFault = "IR transfer failed · check power and correct estimate"
 
 type Controller struct {
+	P         *Params
 	States    map[int]*State
 	Log       func(string)
 	History   []float64
@@ -42,8 +43,15 @@ type Controller struct {
 	txAt  float64
 }
 
+// New uses the default parameters.
 func New(clock Clock, tx Transmitter, log func(string)) *Controller {
-	return &Controller{States: map[int]*State{}, Log: log, Targets: map[string]float64{},
+	p := DefaultParams()
+	return NewWithParams(&p, clock, tx, log)
+}
+
+// NewWithParams shares p, which must already be validated and is never modified.
+func NewWithParams(p *Params, clock Clock, tx Transmitter, log func(string)) *Controller {
+	return &Controller{P: p, States: map[int]*State{}, Log: log, Targets: map[string]float64{},
 		clock: clock, tx: tx, txAt: -1}
 }
 
@@ -64,31 +72,11 @@ func sustained(a []float64, d float64) bool {
 	return true
 }
 
-// Comfort adjusts the target by humidity in discrete steps, so the target does
-// not change continuously during learning.
-func Comfort(target float64, h *float64, enabled bool) float64 {
-	if !enabled || h == nil || *h < 0 || *h > 100 {
-		return target
-	}
-	offset := 0.0
-	switch {
-	case *h >= 75:
-		offset = -.5
-	case *h >= 65:
-		offset = -.25
-	case *h < 35:
-		offset = .25
-	}
-	return math.Min(32, math.Max(10, target+offset))
-}
+var defaultParams = DefaultParams()
 
-// tier is the fan comfort ladder: 24/26/28 °C bands, bumped by one at 70 % RH.
-func tier(t, h float64) int {
-	n := boolInt(t >= 24) + boolInt(t >= 26) + boolInt(t >= 28)
-	if n > 0 && n < 3 && h >= 70 {
-		return n + 1
-	}
-	return n
+// Comfort is the humidity-adjusted target with the default parameters.
+func Comfort(target float64, h *float64, enabled bool) float64 {
+	return defaultParams.comfort(target, h, enabled)
 }
 
 // State returns the device's state, resetting learning if its effect changed.
@@ -98,6 +86,7 @@ func (c *Controller) State(d *home.Device) *State {
 		s = newState(d.ThermalEffect)
 		c.States[d.ID] = s
 	}
+	s.band = c.P.Band.RestartC
 	if s.Effect != d.ThermalEffect {
 		s.Effect = d.ThermalEffect
 		s.Clear()
@@ -108,7 +97,7 @@ func (c *Controller) State(d *home.Device) *State {
 }
 
 func (c *Controller) send(d *home.Device, cmd *home.Command) error {
-	if wait := c.txAt + .5 - c.clock.Now(); wait > 0 {
+	if wait := c.txAt + c.P.Timing.IRGapS - c.clock.Now(); wait > 0 {
 		c.clock.Sleep(wait)
 	}
 	s := c.State(d)
@@ -217,8 +206,8 @@ func (c *Controller) Sample(data *home.Data, reading home.Reading, now float64) 
 		c.Candidate = nil
 	}
 	// A sudden jump must be confirmed by the next sample before it is used.
-	if t != nil && len(c.History) > 0 && math.Abs(*t-c.History[len(c.History)-1]) > .8 &&
-		(c.Candidate == nil || math.Abs(*t-*c.Candidate) > .3) {
+	if t != nil && len(c.History) > 0 && math.Abs(*t-c.History[len(c.History)-1]) > c.P.Band.JumpC &&
+		(c.Candidate == nil || math.Abs(*t-*c.Candidate) > c.P.Band.JumpConfirmC) {
 		c.Candidate = home.Ptr(*t)
 		t = nil
 	} else if t != nil {
@@ -234,7 +223,7 @@ func (c *Controller) Sample(data *home.Data, reading home.Reading, now float64) 
 	}
 	c.Targets = map[string]float64{}
 	for _, r := range data.Rooms {
-		c.Targets[strconv.Itoa(r.ID)] = Comfort(r.TargetC, h, data.Comfort)
+		c.Targets[strconv.Itoa(r.ID)] = c.P.comfort(r.TargetC, h, data.Comfort)
 	}
 	hv := 50.0
 	if h != nil && *h >= 0 && *h <= 100 {
@@ -261,7 +250,7 @@ func (c *Controller) Sample(data *home.Data, reading home.Reading, now float64) 
 			if st.Effect != home.EffectCools {
 				wanted = -diff
 			}
-			if st.On || (d.Enabled && room.Enabled && wanted > .75) {
+			if st.On || (d.Enabled && room.Enabled && wanted > c.P.Band.RestartC) {
 				demands[st.Effect] = true
 			}
 		}
@@ -278,7 +267,7 @@ func (c *Controller) Sample(data *home.Data, reading home.Reading, now float64) 
 		s.Eco = data.Eco
 		var outside *bool
 		if t != nil {
-			outside = home.Ptr(math.Abs(*t-r.TargetC) > .75)
+			outside = home.Ptr(math.Abs(*t-r.TargetC) > c.P.Band.RestartC)
 		}
 		s.Usage.Record(now, s.On && s.Known, outside, false)
 		active := data.Enabled && d.Enabled && r.Enabled && s.Effect != home.EffectNone
@@ -306,12 +295,12 @@ func (c *Controller) Sample(data *home.Data, reading home.Reading, now float64) 
 					}
 					if ac.On && target < *t && *t <= target+1 {
 						assist = max(assist, 2)
-					} else if !ac.On && ac.Off != nil && now-ac.Since < 300 && *t >= target-.25 {
+					} else if !ac.On && ac.Off != nil && now-ac.Since < c.P.Timing.FanAfterCoolingS && *t >= target-.25 {
 						assist = max(assist, 1)
 					}
 				}
 			}
-			if s.Eco && *t <= target+.25 && hv < 70 && assist == 0 {
+			if s.Eco && *t <= target+c.P.Fan.EcoNearC && hv < c.P.Fan.HumidPct && assist == 0 {
 				assist = -1
 			}
 			err = c.fan(d, s, *t, hv, now, assist)
@@ -338,9 +327,9 @@ func (c *Controller) Sample(data *home.Data, reading home.Reading, now float64) 
 }
 
 func (c *Controller) fan(d *home.Device, s *State, t, h, now float64, assist int) error {
-	n := tier(t, h)
+	n := c.P.tier(t, h)
 	if s.On && n < s.Speed {
-		n = min(s.Speed, tier(t+.2, h+2))
+		n = min(s.Speed, c.P.tier(t+c.P.Fan.HoldC, h+c.P.Fan.HoldPct))
 	}
 	if assist < 0 {
 		if n > 1 {
@@ -379,7 +368,7 @@ func (c *Controller) fan(d *home.Device, s *State, t, h, now float64, assist int
 		return errors.New("Learn and tag an OFF command")
 	}
 	if (n != 0) != s.On {
-		if now-s.Last < 300 {
+		if now-s.Last < c.P.Timing.MinCycleS {
 			return nil
 		}
 		role := home.RolePowerOff
@@ -492,7 +481,7 @@ func (c *Controller) primary(d *home.Device, s *State, t, target, now float64) e
 			s.Status = "OFF"
 			s.Trend = nil
 		}
-		if now-s.Last < 300 {
+		if now-s.Last < c.P.Timing.MinCycleS {
 			return nil
 		}
 		// An automatic start must have a way to stop.
@@ -563,7 +552,7 @@ func (c *Controller) primary(d *home.Device, s *State, t, target, now float64) e
 			return nil
 		}
 	}
-	if now-s.Last < 300 {
+	if now-s.Last < c.P.Timing.MinCycleS {
 		s.ETA = 0
 		if errorC <= 0 {
 			// A fast unit can cross target before its minimum run ends.
@@ -670,8 +659,8 @@ func (c *Controller) verify(d *home.Device, s *State, t, direction, errorC float
 func (c *Controller) verifyOff(d *home.Device, s *State, t, now float64) error {
 	s.Trend = appendLast(s.Trend, t, 31)
 	a := s.Trend
-	if now-s.Last < 600 || len(a) < 21 {
-		if s.OffRetry == 0 && now-s.Last >= 300 {
+	if now-s.Last < c.P.Timing.OffVerifyS || len(a) < 21 {
+		if s.OffRetry == 0 && now-s.Last >= c.P.Timing.MinCycleS {
 			s.Status = "OFF_CHECKING"
 		}
 		return nil
