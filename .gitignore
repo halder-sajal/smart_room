@@ -10,3 +10,4 @@ controller/data/
 src/secrets.h
 __pycache__/
 managed_components/
+logs/

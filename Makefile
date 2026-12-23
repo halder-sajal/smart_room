@@ -11,7 +11,7 @@ MONITOR_PORT = $(if $(strip $(PORT)),--port $(PORT))
 
 .DEFAULT_GOAL := help
 .PHONY: help deploy up down restart status logs web-dev build flash monitor flash-monitor erase \
-        test sim clear-data passwd
+        test sim clear-data passwd monitor-bg monitor-stop
 
 help: ## Show this list
 	@grep -hE '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  make %-14s %s\n", $$1, $$2}'
@@ -49,10 +49,21 @@ flash: ## Build and flash the board (PORT=/dev/ttyACM0 to pick a port)
 	$(PIO) run -t upload $(PIO_PORT)
 
 monitor: ## Open the board's serial log (Ctrl+C to quit)
-	$(PIO) device monitor -b $(BAUD) $(MONITOR_PORT)
+	$(PIO) device monitor -b $(BAUD) $(MONITOR_PORT) -f time -f esp32_exception_decoder
 
 flash-monitor: ## Flash, then open the serial log
 	$(PIO) run -t upload -t monitor $(PIO_PORT)
+
+monitor-bg: ## Serial log in a background tmux session "mc-mon", also written to logs/monitor.log
+	@mkdir -p logs
+	@if tmux has-session -t mc-mon 2>/dev/null; then echo "mc-mon is already running"; else \
+	  tmux new-session -d -s mc-mon -x 200 -y 50 -c "$(CURDIR)" && \
+	  tmux pipe-pane -o -t mc-mon 'cat >> "$(CURDIR)/logs/monitor.log"' && \
+	  tmux send-keys -t mc-mon '$(PIO) device monitor -b $(BAUD) $(MONITOR_PORT) -f time -f esp32_exception_decoder' Enter && \
+	  echo "Started. Watch: tmux attach -t mc-mon (detach: Ctrl+B then D)   Read: tail -f logs/monitor.log"; fi
+
+monitor-stop: ## Stop the background serial log (frees the port for flashing)
+	@tmux kill-session -t mc-mon 2>/dev/null && echo "Stopped" || echo "mc-mon was not running"
 
 erase: ## Erase the board's whole flash (asks first)
 	@read -p "Erase all flash on the connected board? [y/N] " a && [ "$$a" = y ]
