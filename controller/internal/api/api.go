@@ -381,7 +381,7 @@ func (s *Server) routes() {
 		if err != nil {
 			return nil, err
 		}
-		return m.CreateDevice(int(rid), b.str("name"), b.str("type"), irb)
+		return m.CreateDevice(int(rid), b.str("name"), b.str("type"), irb, b.str("thermal_effect"))
 	})
 	s.handle("GET /api/devices/{id}", func(r *http.Request, _ body) (any, error) {
 		did, err := id(r)

@@ -199,6 +199,20 @@ func TestRequestValidation(t *testing.T) {
 	call(t, ts, "GET", "/api/sensor?room_id=x", "", 400)
 	call(t, ts, "POST", "/api/boards/NOT-A-BOARD/adopt", `{"name":"x"}`, 400)
 	call(t, ts, "POST", "/api/rooms", `{"name":"x","sensor_board":"zz"}`, 400)
+	if e := call(t, ts, "POST", "/api/rooms", `{"name":"x"}`, 400); e["error"] != "Choose the board for this room" {
+		t.Fatal(e)
+	}
+	call(t, ts, "POST", "/api/boards/"+B1+"/adopt", `{"name":"Hall"}`, 200)
+	call(t, ts, "POST", "/api/rooms", `{"name":"x","sensor_board":"`+B1+`"}`, 200)
+	if e := call(t, ts, "POST", "/api/devices", `{"name":"x","room_id":1,"thermal_effect":"freezes"}`, 400); e["error"] != "Unknown effect" {
+		t.Fatal(e)
+	}
+	if d := call(t, ts, "POST", "/api/devices", `{"name":"Fan","room_id":1,"type":"fan","thermal_effect":"circulates"}`, 200); d["thermal_effect"] != "circulates" || d["ir_board"] != B1 {
+		t.Fatal(d)
+	}
+	if d := call(t, ts, "POST", "/api/devices", `{"name":"TV","room_id":1}`, 200); d["thermal_effect"] != "none" {
+		t.Fatal(d)
+	}
 	call(t, ts, "PUT", "/api/rooms", `{}`, 404)
 
 	req, _ := http.NewRequest("POST", ts.URL+"/api/rooms", strings.NewReader(`{"name":"x"}`))
@@ -397,11 +411,18 @@ func TestEveryOperation(t *testing.T) {
 		t.Fatal(b)
 	}
 	call(t, ts, "POST", "/api/boards/"+B1+"/identify", "", 200)
-	call(t, ts, "POST", "/api/rooms", `{"name":"Living"}`, 200)
+	call(t, ts, "POST", "/api/rooms", `{"name":"Living"}`, 400)
+	call(t, ts, "POST", "/api/rooms", `{"name":"Living","sensor_board":"`+B1+`"}`, 200)
+	if r := call(t, ts, "POST", "/api/rooms/1/sensor", `{"board":null}`, 200); r["sensor_board"] != nil {
+		t.Fatal(r)
+	}
 	var rooms []map[string]any
 	json.Unmarshal(callRaw(t, ts, "GET", "/api/rooms", "", 200), &rooms)
 	if len(rooms) != 1 || rooms[0]["sensor_board"] != nil {
 		t.Fatal(rooms)
+	}
+	if e := call(t, ts, "POST", "/api/devices", `{"name":"AC","room_id":1}`, 400); e["error"] != "Choose the board that sends its IR" {
+		t.Fatal(e)
 	}
 	if r := call(t, ts, "POST", "/api/rooms/1/sensor", `{"board":"`+B1+`"}`, 200); r["sensor_board"] != B1 {
 		t.Fatal(r)

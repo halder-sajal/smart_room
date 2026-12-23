@@ -52,13 +52,13 @@ A reading is `{valid, temp_c, humidity_pct, age_s}`. It is `valid: false` when:
 | `POST /api/boards/{id}/name` | `{"name"}` | board |
 | `POST /api/boards/{id}/identify` | none | `{ok}` |
 | `DELETE /api/boards/{id}` | none | `{ok}` |
-| `POST /api/rooms` | `{"name", "sensor_board"?}` | room |
+| `POST /api/rooms` | `{"name", "sensor_board"}` | room (the board must be added and not another room's sensor) |
 | `POST /api/rooms/{id}/enabled` | `{"enabled": bool}` | room |
 | `POST /api/rooms/{id}/manual_locked` | `{"locked": bool}` | room |
 | `POST /api/rooms/{id}/target` | `{"delta": ±0.5 \| ±1}` | room (target is clamped to 10–32 °C) |
 | `POST /api/rooms/{id}/sensor` | `{"board": id \| null}` | room |
 | `DELETE /api/rooms/{id}` | none | `{ok}` (the room must have no devices) |
-| `POST /api/devices` | `{"name", "room_id", "type"?, "ir_board"?}` | device (`ir_board` defaults to the room's sensor board) |
+| `POST /api/devices` | `{"name", "room_id", "type"?, "ir_board"?, "thermal_effect"?}` | device (`ir_board` defaults to the room's sensor board, and one of them is needed; `thermal_effect` defaults to `none`, manual only) |
 | `POST /api/devices/{id}/enabled` | `{"enabled": bool}` | device |
 | `POST /api/devices/{id}/ir_board` | `{"board": id \| null}` | device |
 | `POST /api/devices/{id}/thermal_effect` | `{"effect": "none" \| "cools" \| "heats" \| "circulates"}` | device (a change resets learning) |

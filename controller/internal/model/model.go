@@ -868,6 +868,8 @@ func (m *Model) ForgetBoard(id string) error {
 	})
 }
 
+// CreateRoom adds a room. It needs a sensor board: the room follows its
+// readings, and its devices send IR from it unless told otherwise.
 func (m *Model) CreateRoom(name string, sensor *string) (RoomView, error) {
 	var out home.Room
 	err := m.mutate("rooms", func(d *home.Data, _ *effects) error {
@@ -881,6 +883,9 @@ func (m *Model) CreateRoom(name string, sensor *string) (RoomView, error) {
 		s, err := adopted(d, sensor)
 		if err != nil {
 			return err
+		}
+		if s == nil {
+			return userErr("Choose the board for this room")
 		}
 		if err := sensorFree(d, s, 0); err != nil {
 			return err
@@ -974,7 +979,13 @@ func (m *Model) DeleteRoom(id int) error {
 	return err
 }
 
-func (m *Model) CreateDevice(roomID int, name, typ string, irBoard *string) (home.Device, error) {
+// CreateDevice adds a device to a room. effect is what it does to the room
+// (home.Effects); empty means home.EffectNone. irBoard defaults to the room's
+// sensor board, and one of the two is needed.
+func (m *Model) CreateDevice(roomID int, name, typ string, irBoard *string, effect string) (home.Device, error) {
+	if effect == "" {
+		effect = home.EffectNone
+	}
 	var out home.Device
 	err := m.mutate("devices", func(d *home.Data, _ *effects) error {
 		if len(d.Devices) >= MaxDevices {
@@ -996,12 +1007,18 @@ func (m *Model) CreateDevice(roomID int, name, typ string, irBoard *string) (hom
 		if err != nil {
 			return err
 		}
+		if b == nil {
+			return userErr("Choose the board that sends its IR")
+		}
+		if !slices.Contains(home.Effects, effect) {
+			return userErr("Unknown effect")
+		}
 		if t := []rune(typ); len(t) > 15 {
 			typ = string(t[:15])
 		}
 		d.Seq++
 		out = home.Device{ID: d.Seq, Name: n, Enabled: true, RoomID: roomID, Type: typ,
-			Commands: []home.Command{}, ThermalEffect: home.EffectNone, IRBoard: b}
+			Commands: []home.Command{}, ThermalEffect: effect, IRBoard: b}
 		d.Devices = append(d.Devices, out)
 		return nil
 	})

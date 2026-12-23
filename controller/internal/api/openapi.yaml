@@ -242,10 +242,12 @@ paths:
           application/json:
             schema:
               type: object
-              required: [name]
+              required: [name, sensor_board]
               properties:
                 name: { $ref: "#/components/schemas/Name" }
-                sensor_board: { $ref: "#/components/schemas/OptionalBoardId" }
+                sensor_board:
+                  allOf: [{ $ref: "#/components/schemas/BoardId" }]
+                  description: An added board, not the sensor of another room. Its devices send IR from it by default.
       responses:
         "200": { $ref: "#/components/responses/Room" }
         "400": { $ref: "#/components/responses/BadRequest" }
@@ -368,7 +370,10 @@ paths:
                 type: { type: string, maxLength: 15 }
                 ir_board:
                   allOf: [{ $ref: "#/components/schemas/OptionalBoardId" }]
-                  description: Defaults to the room's sensor board
+                  description: Defaults to the room's sensor board. One of the two is needed.
+                thermal_effect:
+                  allOf: [{ $ref: "#/components/schemas/ThermalEffect" }]
+                  description: "What it does to the room: cools (an AC), circulates (a fan), heats, or none (manual only, the default)."
       responses:
         "200": { $ref: "#/components/responses/Device" }
         "400": { $ref: "#/components/responses/BadRequest" }

@@ -160,7 +160,7 @@ func setup(t *testing.T) (*Model, *fakeBoards, *clock, RoomView, home.Device) {
 	must[home.Board](t)(m.AdoptBoard(B1, "Living"))
 	must[home.Board](t)(m.AdoptBoard(B2, "Bedroom"))
 	room := must[RoomView](t)(m.CreateRoom("Living", home.Ptr(B1)))
-	ac := must[home.Device](t)(m.CreateDevice(room.ID, "AC", "ac", nil))
+	ac := must[home.Device](t)(m.CreateDevice(room.ID, "AC", "ac", nil, ""))
 	for _, label := range []string{"on", "off"} {
 		must[home.Device](t)(m.Learn(context.Background(), ac.ID, label))
 	}
@@ -205,7 +205,7 @@ func TestImportsPythonState(t *testing.T) {
 	"thermal_effect": "circulates", "ir_board": null, "generation": 2}], "enabled": true, "seq": 3,
 	"boards": [{"id": "a0b1c2d3e4f5", "name": "Den"}], "eco": true}`
 	os.WriteFile(filepath.Join(dir, "settings.json"), []byte(py), 0o644)
-	m, _ := open(t, dir, newFakeBoards())
+	m, _ := open(t, dir, newFakeBoards(B2))
 	d := must[home.Device](t)(m.Device(2))
 	if d.Generation != 2 || d.IRBoard != nil || d.Commands[0].Role != home.RolePower || m.ControlEnabled() {
 		t.Fatalf("device %+v", d)
@@ -221,7 +221,8 @@ func TestImportsPythonState(t *testing.T) {
 	if cycles != 3 {
 		t.Fatalf("learning not imported: %d", cycles)
 	}
-	room := must[RoomView](t)(m.CreateRoom("Next", nil))
+	must[home.Board](t)(m.AdoptBoard(B2, "Next"))
+	room := must[RoomView](t)(m.CreateRoom("Next", home.Ptr(B2)))
 	if room.ID != 4 {
 		t.Fatalf("seq continues from the file: %d", room.ID)
 	}
@@ -292,7 +293,9 @@ func TestBoards(t *testing.T) {
 
 func TestRoomsAndDevices(t *testing.T) {
 	m, _, _, room, ac := setup(t)
-	_, err := m.CreateRoom("Other", home.Ptr(B1))
+	_, err := m.CreateRoom("Other", nil)
+	userError(t, err, "Choose the board for this room")
+	_, err = m.CreateRoom("Other", home.Ptr(B1))
 	userError(t, err, "That board is already the sensor for another room")
 	_, err = m.CreateRoom("Other", home.Ptr("c0b1c2d3e4f5"))
 	userError(t, err, "Add the board first")
@@ -315,8 +318,8 @@ func TestRoomsAndDevices(t *testing.T) {
 	}
 
 	// The device's IR board defaults to the room's sensor board and can be changed.
-	fan := must[home.Device](t)(m.CreateDevice(bed.ID, "Fan", "a-very-long-type-name", nil))
-	if *fan.IRBoard != B2 || fan.Type != "a-very-long-typ" || fan.ThermalEffect != home.EffectNone {
+	fan := must[home.Device](t)(m.CreateDevice(bed.ID, "Fan", "a-very-long-type-name", nil, home.EffectCirculates))
+	if *fan.IRBoard != B2 || fan.Type != "a-very-long-typ" || fan.ThermalEffect != home.EffectCirculates {
 		t.Fatalf("fan %+v", fan)
 	}
 	fan = must[home.Device](t)(m.SetIRBoard(fan.ID, home.Ptr(B1)))
@@ -326,8 +329,20 @@ func TestRoomsAndDevices(t *testing.T) {
 	if n := len(m.Devices(&bed.ID)); n != 1 {
 		t.Fatalf("devices in bed: %d", n)
 	}
-	_, err = m.CreateDevice(99, "x", "", nil)
+	_, err = m.CreateDevice(99, "x", "", nil, "")
 	userError(t, err, "Unknown room")
+	_, err = m.CreateDevice(bed.ID, "x", "", nil, "freezes")
+	userError(t, err, "Unknown effect")
+	tv := must[home.Device](t)(m.CreateDevice(bed.ID, "TV", "", nil, ""))
+	if tv.ThermalEffect != home.EffectNone {
+		t.Fatalf("default effect %q", tv.ThermalEffect)
+	}
+	must[RoomView](t)(m.SetRoomSensor(bed.ID, nil))
+	_, err = m.CreateDevice(bed.ID, "x", "", nil, "")
+	userError(t, err, "Choose the board that sends its IR")
+	if err := m.DeleteDevice(tv.ID); err != nil {
+		t.Fatal(err)
+	}
 
 	userError(t, m.DeleteRoom(room.ID), "Remove the room's devices first")
 	frame := ac.Commands[0].Frame
@@ -514,7 +529,7 @@ func TestManyRoomsConcurrently(t *testing.T) {
 		fb.setTemp(id, 27)
 		must[home.Board](t)(m.AdoptBoard(id, "b"))
 		r := must[RoomView](t)(m.CreateRoom(fmt.Sprint("room", i), &id))
-		d := must[home.Device](t)(m.CreateDevice(r.ID, "AC", "", nil))
+		d := must[home.Device](t)(m.CreateDevice(r.ID, "AC", "", nil, ""))
 		must[home.Device](t)(m.Learn(context.Background(), d.ID, "on"))
 		must[home.Device](t)(m.Learn(context.Background(), d.ID, "off"))
 		must[home.Device](t)(m.SetCommandRole(d.ID, "on", home.RolePowerOn, 0))
@@ -616,7 +631,7 @@ func TestSettings(t *testing.T) {
 	if r.TargetC != 26 {
 		t.Fatalf("target clamp from settings: %v", r.TargetC)
 	}
-	d := must[home.Device](t)(m.CreateDevice(r.ID, "AC", "", nil))
+	d := must[home.Device](t)(m.CreateDevice(r.ID, "AC", "", nil, ""))
 	must[home.Device](t)(m.Learn(context.Background(), d.ID, "on"))
 	if got := fb.sent("learn")[0].payload["timeout_ms"]; got != int64(25000) {
 		t.Fatalf("learn timeout sent to the board: %v", got)
