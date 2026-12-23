@@ -1,0 +1,25 @@
+services:
+  mosquitto:
+    image: eclipse-mosquitto:2
+    restart: unless-stopped
+    ports:
+      - "1883:1883"
+    volumes:
+      - ./broker/config:/mosquitto/config
+      - ./broker/data:/mosquitto/data
+
+  controller:
+    build: ./controller
+    restart: unless-stopped
+    depends_on:
+      - mosquitto
+    ports:
+      - "8080:8080"
+    environment:
+      MQTT_HOST: mosquitto
+      MQTT_PORT: "1883"
+      MQTT_USER: controller
+      MQTT_PASSWORD: ${CONTROLLER_MQTT_PASSWORD:?set it in .env}
+      STATE_DIR: /data
+    volumes:
+      - ./controller/data:/data

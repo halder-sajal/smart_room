@@ -1,0 +1,6 @@
+# Boards may only touch the MiniClimate tree.
+user board
+topic readwrite mc/#
+
+user controller
+topic readwrite mc/#
