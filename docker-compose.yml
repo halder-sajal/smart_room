@@ -30,3 +30,11 @@ services:
     volumes:
       - ./controller/data:/data
       - ./controller/config.yml:/config.yml:ro
+
+  web:
+    build: ./web
+    restart: unless-stopped
+    depends_on:
+      - controller
+    ports:
+      - "3000:80"

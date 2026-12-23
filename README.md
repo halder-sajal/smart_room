@@ -2,16 +2,17 @@
 
 ESP32-C3 boards (`src/`) that read temperature and humidity and learn and send IR. They have no control logic.
 A Linux controller (`controller/`, Go) runs the control loop and a JSON API. They talk over MQTT (`docs/mqtt.md`).
-The frontend is a separate app that only talks to the API.
-`docs/api.md` describes it, with live updates over Server-Sent Events.
+The web app (`web/`, Next.js) only talks to that API, described in `docs/api.md`, with live updates over Server-Sent Events.
 The OpenAPI spec is served at `/api/openapi.yaml`.
 Board wiring: `docs/wiring.md`.
 
-## Run the broker and controller
+## Run it
 
 ```sh
-docker compose up -d --build     # Mosquitto on :1883, API on http://<host>:8080/api/
+docker compose up -d --build     # app on http://<host>:3000, API on :8080, Mosquitto on :1883
 ```
+
+Open `http://<host>:3000`. The app is a static build served by nginx, which forwards `/api/` to the controller, so it needs no CORS setup.
 
 `.env` holds the MQTT passwords plus HOST_UID/HOST_GID, and is git-ignored. Mosquitto's `broker/config/passwd` is generated from it:
 
@@ -47,8 +48,19 @@ Auto control always starts off after a restart.
 3. `~/.platformio/penv/bin/pio run -t upload -t monitor`
 
 The board appears in `GET /api/boards`. Use `POST /api/boards/<id>/identify` to find it: both LEDs alternate for 5 s.
-Then adopt it and pick it as a room's sensor board.
-Each device sends IR through one board. By default that's its room's sensor board.
+In the app it shows up under Boards as a new board: blink its lights, name it, and add it.
+Then add a room for it, add the room's AC or fan, and teach it the remote's buttons.
+Each device sends IR through one board. By default that's its room's board.
+
+## Work on the web app
+
+```sh
+cd web
+npm install
+npm run dev              # http://localhost:3000, forwards /api to CONTROLLER_URL (default http://localhost:8080)
+npm run gen:api          # regenerate src/lib/api-types.ts after changing the OpenAPI spec
+npm run typecheck
+```
 
 ## Tests
 
