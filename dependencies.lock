@@ -27,6 +27,6 @@ direct_dependencies:
 - espressif/cjson
 - espressif/mqtt
 - idf
-manifest_hash: b7d739df4b14cc83fc42d7a0c69441561d06601d23987364870a2a793acc59d3
+manifest_hash: 370f846197175420c8cf60e2f95224cd6654e5d3248d4613ba4eee3fc75d8994
 target: esp32c3
 version: 3.0.0
