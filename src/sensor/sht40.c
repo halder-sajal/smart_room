@@ -44,12 +44,19 @@ esp_err_t sht40_init(void) {
     return i2c_master_bus_add_device(s_bus, &dev_config, &s_dev);
 }
 
+void sht40_recover(void) {
+    // Clock out a slave that is holding SDA low after a glitch or brown-out.
+    if (s_bus && i2c_master_bus_reset(s_bus) == ESP_OK) ESP_LOGW(TAG, "bus reset");
+}
+
 esp_err_t sht40_read(float *temp_c, float *humidity_pct) {
     if (!s_dev) return ESP_ERR_INVALID_STATE;
     uint8_t cmd = 0xFD, d[6];
     esp_err_t err = i2c_master_transmit(s_dev, &cmd, 1, 100);
     if (err != ESP_OK) return err;
-    vTaskDelay(pdMS_TO_TICKS(10)); // datasheet max 8.3 ms
+    // Max conversion time is 8.3 ms. At a 100 Hz tick, vTaskDelay(1 tick) can
+    // return almost at once, so wait one extra tick: 10-20 ms in practice.
+    vTaskDelay(pdMS_TO_TICKS(10) + 1);
     err = i2c_master_receive(s_dev, d, sizeof(d), 100);
     if (err != ESP_OK) return err;
     if (crc8(d, 2) != d[2] || crc8(d + 3, 2) != d[5]) return ESP_ERR_INVALID_CRC;

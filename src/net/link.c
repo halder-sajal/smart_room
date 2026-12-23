@@ -29,9 +29,15 @@ static const char *TAG = "link";
 
 typedef enum { JOB_LEARN, JOB_SEND, JOB_IDENTIFY } job_type_t;
 
+// A queued job older than this is dropped: the controller has already timed
+// out (5 s for a send) and treats the result as unknown. Sending it late would
+// toggle an appliance behind the controller's back.
+#define JOB_MAX_AGE_US (3 * 1000 * 1000)
+
 typedef struct {
     job_type_t type;
     char id[ID_LEN];
+    int64_t queued_us;
     uint32_t timeout_ms;
     uint8_t repeat;
     ir_raw_code_t code;
@@ -120,6 +126,7 @@ static void do_learn(job_t *job) {
 
 static void do_send(job_t *job) {
     esp_err_t err = ir_tx_send(&job->code, job->repeat);
+    unsigned n = job->code.count;
     ir_raw_code_free(&job->code);
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "send failed: %s", esp_err_to_name(err));
@@ -127,6 +134,7 @@ static void do_send(job_t *job) {
         reply("evt/ack", job->id, "tx_failed");
         return;
     }
+    ESP_LOGI(TAG, "sent %s (%u symbols x%u)", job->id, n, job->repeat);
     leds_pulse();
     reply("evt/ack", job->id, NULL);
 }
@@ -136,6 +144,13 @@ static void worker(void *arg) {
     job_t *job;
     for (;;) {
         if (xQueueReceive(s_jobs, &job, portMAX_DELAY) != pdTRUE) continue;
+        if (job->type != JOB_IDENTIFY && esp_timer_get_time() - job->queued_us > JOB_MAX_AGE_US) {
+            ESP_LOGW(TAG, "dropped stale %s job %s", job->type == JOB_SEND ? "send" : "learn", job->id);
+            if (job->type == JOB_SEND) ir_raw_code_free(&job->code);
+            reply(job->type == JOB_LEARN ? "evt/learned" : "evt/ack", job->id, "expired");
+            free(job);
+            continue;
+        }
         switch (job->type) {
         case JOB_LEARN: do_learn(job); break;
         case JOB_SEND: do_send(job); break;
@@ -212,6 +227,7 @@ static void on_command(const char *t, int tlen, const char *data, int dlen) {
     const char *evt = !strcmp(leaf, "learn") ? "evt/learned" : "evt/ack";
     if (!err) {
         strlcpy(job->id, id->valuestring, ID_LEN);
+        job->queued_us = esp_timer_get_time();
         if (xQueueSend(s_jobs, &job, 0) != pdTRUE) {
             if (job->type == JOB_SEND) ir_raw_code_free(&job->code);
             err = "busy";
@@ -246,7 +262,8 @@ static void on_mqtt(void *arg, esp_event_base_t base, int32_t id, void *data) {
     case MQTT_EVENT_DISCONNECTED:
         if (s_online) ESP_LOGW(TAG, "broker disconnected");
         s_online = false;
-        leds_set_link(LINK_MQTT);
+        // After a Wi-Fi drop, keep showing the Wi-Fi state, not the broker state.
+        leds_set_link(wifi_connected() ? LINK_MQTT : LINK_WIFI);
         break;
     case MQTT_EVENT_DATA:
         // Commands are far below the buffer size, so a fragment is malformed.
@@ -254,7 +271,13 @@ static void on_mqtt(void *arg, esp_event_base_t base, int32_t id, void *data) {
             on_command(e->topic, e->topic_len, e->data, e->data_len);
         break;
     case MQTT_EVENT_ERROR:
-        ESP_LOGW(TAG, "mqtt error");
+        if (e->error_handle->error_type == MQTT_ERROR_TYPE_CONNECTION_REFUSED)
+            ESP_LOGE(TAG, "broker refused connection (code %d): check user/password",
+                     e->error_handle->connect_return_code);
+        else if (e->error_handle->error_type == MQTT_ERROR_TYPE_TCP_TRANSPORT)
+            ESP_LOGW(TAG, "broker unreachable (errno %d)", e->error_handle->esp_transport_sock_errno);
+        else
+            ESP_LOGW(TAG, "mqtt error type %d", e->error_handle->error_type);
         break;
     default:
         break;
@@ -309,6 +332,23 @@ void link_wifi_changed(bool connected) {
 }
 
 bool link_online(void) { return s_online; }
+
+const char *link_reset_reason(void) {
+    switch (esp_reset_reason()) {
+    case ESP_RST_POWERON: return "power_on";
+    case ESP_RST_SW: return "software";
+    case ESP_RST_PANIC: return "panic";
+    case ESP_RST_INT_WDT: return "int_wdt";
+    case ESP_RST_TASK_WDT: return "task_wdt";
+    case ESP_RST_WDT: return "wdt";
+    case ESP_RST_BROWNOUT: return "brownout";
+    case ESP_RST_USB: return "usb";
+    case ESP_RST_JTAG: return "jtag";
+    case ESP_RST_DEEPSLEEP: return "deep_sleep";
+    case ESP_RST_EXT: return "external";
+    default: return "other";
+    }
+}
 const char *link_board_id(void) { return s_board_id; }
 
 void link_publish_telemetry(bool ok, float temp_c, float humidity_pct) {
@@ -323,11 +363,14 @@ void link_publish_telemetry(bool ok, float temp_c, float humidity_pct) {
 }
 
 void link_publish_info(void) {
-    char ip[16], buf[160];
+    char ip[16], buf[224];
     wifi_ip(ip, sizeof(ip));
     snprintf(buf, sizeof(buf),
-             "{\"fw\":\"%s\",\"ip\":\"%s\",\"rssi\":%d,\"sensor\":\"sht40\",\"heap\":%lu}",
-             CFG_FW_VERSION, ip, wifi_rssi(), (unsigned long)esp_get_free_heap_size());
+             "{\"fw\":\"%s\",\"ip\":\"%s\",\"rssi\":%d,\"sensor\":\"sht40\",\"heap\":%lu,"
+             "\"min_heap\":%lu,\"reset\":\"%s\",\"up\":%lld}",
+             CFG_FW_VERSION, ip, wifi_rssi(), (unsigned long)esp_get_free_heap_size(),
+             (unsigned long)esp_get_minimum_free_heap_size(), link_reset_reason(),
+             esp_timer_get_time() / 1000000);
     char t[64];
     topic(t, sizeof(t), "info");
     if (s_online) esp_mqtt_client_publish(s_client, t, buf, 0, 1, true);

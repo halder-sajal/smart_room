@@ -6,3 +6,8 @@ CONFIG_ESPTOOLPY_FLASHSIZE="4MB"
 CONFIG_PARTITION_TABLE_CUSTOM=y
 CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
 CONFIG_PARTITION_TABLE_FILENAME="partitions.csv"
+
+# Keep RMT interrupts running while flash cache is disabled (e.g. an NVS
+# write), so a long IR frame is never stretched or cut mid-transmission.
+CONFIG_RMT_TX_ISR_CACHE_SAFE=y
+CONFIG_RMT_RX_ISR_CACHE_SAFE=y

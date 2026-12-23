@@ -10,3 +10,4 @@ bool link_online(void);
 void link_publish_telemetry(bool ok, float temp_c, float humidity_pct);
 void link_publish_info(void);
 const char *link_board_id(void);
+const char *link_reset_reason(void);

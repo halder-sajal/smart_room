@@ -104,6 +104,10 @@ class Bridge:
 
     def request(self, bid, command, payload, timeout):
         """Send a command and wait for the board's reply. Raises on failure."""
+        # paho would queue the message and deliver it after a reconnect, long after
+        # this call gave up. Never let an IR command go out late.
+        if not self.connected:
+            raise OSError('Not connected to the MQTT broker')
         rid = uuid.uuid4().hex[:16]
         slot = dict(event=threading.Event(), result=None)
         with self.lock:
