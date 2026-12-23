@@ -6,6 +6,18 @@ The web app (`web/`, Next.js) only talks to that API, described in `docs/api.md`
 The OpenAPI spec is served at `/api/openapi.yaml`.
 Board wiring: `docs/wiring.md`.
 
+## Everyday commands
+
+`make` lists them all. The common ones:
+
+```sh
+make deploy          # build and start broker, controller and web app
+make flash-monitor   # flash a board and watch its log (PORT=/dev/ttyACM0 to choose the port)
+make logs            # follow the controller log
+make clear-data      # delete rooms, devices, learned buttons and history (asks first)
+make test            # controller tests and web type check
+```
+
 ## Run it
 
 ```sh
