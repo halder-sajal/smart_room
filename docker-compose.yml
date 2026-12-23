@@ -22,5 +22,8 @@ services:
       MQTT_USER: controller
       MQTT_PASSWORD: ${CONTROLLER_MQTT_PASSWORD:?set it in .env}
       STATE_DIR: /data
+      # Browser origins allowed to call the API directly, e.g. a Next.js dev
+      # server: CORS_ORIGINS=http://localhost:3000 in .env
+      CORS_ORIGINS: ${CORS_ORIGINS:-}
     volumes:
       - ./controller/data:/data

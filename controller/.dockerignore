@@ -1,4 +1,4 @@
 data/
-tests/
+testdata/
 tools/
-**/__pycache__
+**/*_test.go

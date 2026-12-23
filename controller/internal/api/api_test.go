@@ -1,0 +1,234 @@
+package api
+
+import (
+	"context"
+	"encoding/binary"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"miniclimate/internal/bridge"
+	"miniclimate/internal/home"
+	"miniclimate/internal/ir"
+	"miniclimate/internal/model"
+)
+
+const B1 = "a0b1c2d3e4f5"
+
+type boards struct {
+	mu    sync.Mutex
+	sends int
+	learn chan struct{} // when set, learn waits for it or the request context
+}
+
+func (*boards) Online(id string) bool { return id == B1 }
+func (*boards) Known(id string) bool  { return id == B1 }
+func (*boards) Reading(id string) home.Reading {
+	if id != B1 {
+		return home.Reading{}
+	}
+	return home.Reading{Valid: true, TempC: home.Ptr(23.5), HumidityPct: home.Ptr(45.0), AgeS: home.Ptr(3)}
+}
+func (*boards) Snapshot() map[string]bridge.Status {
+	return map[string]bridge.Status{B1: {Online: true, Info: bridge.Info{"fw": "0.1.0"}}}
+}
+func (*boards) Forget(string) {}
+func (b *boards) Request(ctx context.Context, _, command string, _ map[string]any, _ time.Duration) (map[string]any, error) {
+	switch command {
+	case "learn":
+		if b.learn != nil {
+			select {
+			case <-b.learn:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+		raw := []byte{}
+		for _, w := range []uint32{9000 | 1<<15 | 4500<<16, 560 | 1<<15 | 1690<<16, 560 | 1<<15} {
+			raw = binary.LittleEndian.AppendUint32(raw, w)
+		}
+		return map[string]any{"ok": true, "symbols": ir.Encode(raw)}, nil
+	case "send":
+		b.mu.Lock()
+		b.sends++
+		b.mu.Unlock()
+		return nil, &bridge.BoardError{Code: "tx_failed"}
+	}
+	return map[string]any{"ok": true}, nil
+}
+
+type clock struct{}
+
+func (clock) Now() float64  { return 1000 }
+func (clock) Sleep(float64) {}
+
+func server(t *testing.T) (*httptest.Server, *boards) {
+	fb := &boards{}
+	m, err := model.Open(t.TempDir(), fb, clock{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(New(m, []string{"http://localhost:3000"}))
+	t.Cleanup(ts.Close)
+	return ts, fb
+}
+
+func call(t *testing.T, ts *httptest.Server, method, path, body string, want int) map[string]any {
+	t.Helper()
+	var out map[string]any
+	raw := callRaw(t, ts, method, path, body, want)
+	if len(raw) > 0 && raw[0] == '{' {
+		json.Unmarshal(raw, &out)
+	}
+	return out
+}
+
+func callRaw(t *testing.T, ts *httptest.Server, method, path, body string, want int) []byte {
+	t.Helper()
+	req, _ := http.NewRequest(method, ts.URL+path, strings.NewReader(body))
+	if body != "" {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	raw, _ := io.ReadAll(res.Body)
+	if res.StatusCode != want {
+		t.Fatalf("%s %s: %d %s (want %d)", method, path, res.StatusCode, raw, want)
+	}
+	return raw
+}
+
+func TestFlow(t *testing.T) {
+	ts, fb := server(t)
+	if b := call(t, ts, "POST", "/api/boards/"+B1+"/adopt", `{"name":"Hall"}`, 200); b["name"] != "Hall" {
+		t.Fatal(b)
+	}
+	room := call(t, ts, "POST", "/api/rooms", `{"name":"Living","sensor_board":"`+B1+`"}`, 200)
+	if room["target_c"] != 22.0 || room["reading"].(map[string]any)["temp_c"] != 23.5 {
+		t.Fatalf("room %v", room)
+	}
+	dev := call(t, ts, "POST", "/api/devices", `{"name":"AC","room_id":1,"type":"ac"}`, 200)
+	if dev["ir_board"] != B1 || dev["id"] != 2.0 {
+		t.Fatalf("device %v", dev)
+	}
+	call(t, ts, "POST", "/api/devices/2/learn", `{"label":" on "}`, 200)
+	d := call(t, ts, "POST", "/api/devices/2/commands/on/role", `{"role":"power_on"}`, 200)
+	if cmds := d["commands"].([]any); cmds[0].(map[string]any)["role"] != "power_on" {
+		t.Fatal(d)
+	}
+	call(t, ts, "POST", "/api/devices/2/commands/on/role", `{"role":"speed","level":1.5}`, 400)
+	call(t, ts, "POST", "/api/devices/2/thermal_effect", `{"effect":"cools"}`, 200)
+	call(t, ts, "POST", "/api/rooms/1/target", `{"delta":0.5}`, 200)
+	if r := call(t, ts, "GET", "/api/rooms/1", "", 200); r["target_c"] != 22.5 {
+		t.Fatal(r)
+	}
+
+	// A failed manual send marks the estimate unknown and says why (400, as in Python).
+	e := call(t, ts, "POST", "/api/devices/2/fire", `{"label":"on"}`, 400)
+	if e["error"] != "IR transfer failed · check power and correct estimate (Board error: tx_failed)" || fb.sends != 1 {
+		t.Fatalf("fire: %v", e)
+	}
+
+	if c := call(t, ts, "POST", "/api/control/enabled", `{"enabled":true}`, 200); c["enabled"] != true {
+		t.Fatal(c)
+	}
+	call(t, ts, "POST", "/api/control/enabled", `{"enabled":"yes"}`, 400)
+	if o := call(t, ts, "POST", "/api/control/options", `{"eco":true}`, 200); o["eco"] != true {
+		t.Fatal(o)
+	}
+	call(t, ts, "POST", "/api/control/options", `{"eco":true,"comfort":true}`, 400)
+	call(t, ts, "POST", "/api/control/options", `{"turbo":true}`, 400)
+	st := call(t, ts, "GET", "/api/control/status", "", 200)
+	if st["enabled"] != true || st["options"].(map[string]any)["eco"] != true || len(st["devices"].([]any)) != 1 {
+		t.Fatalf("status %v", st)
+	}
+	if s := call(t, ts, "GET", "/api/sensor?room_id=1", "", 200); s["valid"] != true {
+		t.Fatal(s)
+	}
+	var list []map[string]any
+	json.Unmarshal(callRaw(t, ts, "GET", "/api/devices?room_id=1", "", 200), &list)
+	if len(list) != 1 {
+		t.Fatal(list)
+	}
+	json.Unmarshal(callRaw(t, ts, "GET", "/api/boards", "", 200), &list)
+	if len(list) != 1 || list[0]["ir_for"].([]any)[0] != 2.0 {
+		t.Fatal(list)
+	}
+	ev := call(t, ts, "GET", "/api/events", "", 200)
+	if len(ev["events"].([]any)) == 0 {
+		t.Fatal("no events")
+	}
+
+	call(t, ts, "DELETE", "/api/rooms/1", "", 400)
+	call(t, ts, "DELETE", "/api/devices/2/commands/on", "", 200)
+	call(t, ts, "DELETE", "/api/devices/2", "", 200)
+	call(t, ts, "DELETE", "/api/rooms/1", "", 200)
+	if e := call(t, ts, "GET", "/api/rooms/1", "", 400); e["error"] != "Unknown room" {
+		t.Fatal(e)
+	}
+}
+
+func TestRequestValidation(t *testing.T) {
+	ts, _ := server(t)
+	call(t, ts, "GET", "/api/nope", "", 404)
+	call(t, ts, "GET", "/", "", 404)
+	call(t, ts, "POST", "/api/rooms", `[1]`, 400)
+	call(t, ts, "POST", "/api/rooms", `{"name":`, 400)
+	call(t, ts, "POST", "/api/rooms", `{"name":"`+strings.Repeat("x", 5000)+`"}`, 400)
+	call(t, ts, "GET", "/api/rooms/abc", "", 400)
+	call(t, ts, "GET", "/api/sensor?room_id=x", "", 400)
+	call(t, ts, "POST", "/api/boards/NOT-A-BOARD/adopt", `{"name":"x"}`, 400)
+	call(t, ts, "POST", "/api/rooms", `{"name":"x","sensor_board":"zz"}`, 400)
+	call(t, ts, "PUT", "/api/rooms", `{}`, 404)
+
+	req, _ := http.NewRequest("POST", ts.URL+"/api/rooms", strings.NewReader(`{"name":"x"}`))
+	req.Header.Set("Content-Type", "text/plain")
+	res, _ := http.DefaultClient.Do(req)
+	if res.StatusCode != 400 {
+		t.Fatalf("non-JSON body: %d", res.StatusCode)
+	}
+}
+
+func TestCORS(t *testing.T) {
+	ts, _ := server(t)
+	req, _ := http.NewRequest("OPTIONS", ts.URL+"/api/rooms", nil)
+	req.Header.Set("Origin", "http://localhost:3000")
+	res, _ := http.DefaultClient.Do(req)
+	if res.StatusCode != 204 || res.Header.Get("Access-Control-Allow-Origin") != "http://localhost:3000" {
+		t.Fatalf("preflight: %d %v", res.StatusCode, res.Header)
+	}
+	req, _ = http.NewRequest("GET", ts.URL+"/api/rooms", nil)
+	req.Header.Set("Origin", "http://evil.example")
+	res, _ = http.DefaultClient.Do(req)
+	if res.Header.Get("Access-Control-Allow-Origin") != "" {
+		t.Fatal("unlisted origin allowed")
+	}
+}
+
+func TestLearnCancelledByClient(t *testing.T) {
+	ts, fb := server(t)
+	fb.learn = make(chan struct{})
+	call(t, ts, "POST", "/api/boards/"+B1+"/adopt", `{"name":"Hall"}`, 200)
+	call(t, ts, "POST", "/api/rooms", `{"name":"Living","sensor_board":"`+B1+`"}`, 200)
+	call(t, ts, "POST", "/api/devices", `{"name":"AC","room_id":1}`, 200)
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, "POST", ts.URL+"/api/devices/2/learn", strings.NewReader(`{"label":"on"}`))
+	req.Header.Set("Content-Type", "application/json")
+	if _, err := http.DefaultClient.Do(req); err == nil {
+		t.Fatal("expected the client to give up")
+	}
+	time.Sleep(100 * time.Millisecond)
+	d := call(t, ts, "GET", "/api/devices/2", "", 200)
+	if len(d["commands"].([]any)) != 0 {
+		t.Fatal("cancelled learn stored a command")
+	}
+}
