@@ -14,6 +14,7 @@
 #include "esp_log.h"
 #include "esp_mac.h"
 #include "esp_system.h"
+#include "esp_heap_caps.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
@@ -203,6 +204,30 @@ static const char *parse(const char *leaf, cJSON *msg, job_t *job) {
     return "unknown_command";
 }
 
+// cJSON parses recursively, up to 1000 levels deep, on the 6 KB MQTT task
+// stack. Every command is a flat object, so refuse anything nested deeper
+// than a few levels before parsing: "[[[[..." would otherwise overflow it.
+#define MAX_JSON_DEPTH 4
+static bool shallow_json(const char *s, int n) {
+    int depth = 0;
+    bool in_str = false, esc = false;
+    for (int i = 0; i < n; ++i) {
+        char c = s[i];
+        if (in_str) {
+            if (esc) esc = false;
+            else if (c == '\\') esc = true;
+            else if (c == '"') in_str = false;
+        } else if (c == '"') {
+            in_str = true;
+        } else if (c == '{' || c == '[') {
+            if (++depth > MAX_JSON_DEPTH) return false;
+        } else if (c == '}' || c == ']') {
+            if (--depth < 0) return false; // a closer with nothing open
+        }
+    }
+    return true;
+}
+
 static void on_command(const char *t, int tlen, const char *data, int dlen) {
     char cmd_prefix[48];
     int plen = snprintf(cmd_prefix, sizeof(cmd_prefix), "%s/cmd/", s_root);
@@ -211,6 +236,10 @@ static void on_command(const char *t, int tlen, const char *data, int dlen) {
     memcpy(leaf, t + plen, tlen - plen);
     leaf[tlen - plen] = 0;
 
+    if (!shallow_json(data, dlen)) {
+        ESP_LOGW(TAG, "cmd/%s nested too deep, ignored", leaf);
+        return;
+    }
     cJSON *msg = cJSON_ParseWithLength(data, dlen);
     cJSON *id = cJSON_GetObjectItem(msg, "id");
     if (!cJSON_IsString(id) || strlen(id->valuestring) >= ID_LEN) {
@@ -362,15 +391,27 @@ void link_publish_telemetry(bool ok, float temp_c, float humidity_pct) {
     publish("telemetry", buf, 0, false);
 }
 
+// Least free stack a task has ever had, in bytes (ESP-IDF counts stack in
+// bytes). -1 if the task is not running. Reported so real boards show how
+// close each task has come to overflowing.
+static long stack_left(const char *task) {
+    TaskHandle_t h = xTaskGetHandle(task);
+    return h ? (long)uxTaskGetStackHighWaterMark(h) : -1;
+}
+
 void link_publish_info(void) {
-    char ip[16], buf[224];
+    char ip[16], buf[320];
     wifi_ip(ip, sizeof(ip));
-    snprintf(buf, sizeof(buf),
+    int n = snprintf(buf, sizeof(buf),
              "{\"fw\":\"%s\",\"ip\":\"%s\",\"rssi\":%d,\"sensor\":\"sht40\",\"heap\":%lu,"
-             "\"min_heap\":%lu,\"reset\":\"%s\",\"up\":%lld}",
+             "\"min_heap\":%lu,\"max_block\":%lu,\"reset\":\"%s\",\"up\":%lld,"
+             "\"stack\":{\"ir\":%ld,\"sensor\":%ld,\"mqtt\":%ld,\"event\":%ld,\"leds\":%ld}}",
              CFG_FW_VERSION, ip, wifi_rssi(), (unsigned long)esp_get_free_heap_size(),
-             (unsigned long)esp_get_minimum_free_heap_size(), link_reset_reason(),
-             esp_timer_get_time() / 1000000);
+             (unsigned long)esp_get_minimum_free_heap_size(),
+             (unsigned long)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT), link_reset_reason(),
+             esp_timer_get_time() / 1000000, stack_left("ir_worker"), stack_left("sensor"),
+             stack_left("mqtt_task"), stack_left("sys_evt"), stack_left("leds"));
+    if (n < 0 || n >= (int)sizeof(buf)) return; // never publish cut-off JSON
     char t[64];
     topic(t, sizeof(t), "info");
     if (s_online) esp_mqtt_client_publish(s_client, t, buf, 0, 1, true);

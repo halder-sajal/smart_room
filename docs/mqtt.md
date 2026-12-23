@@ -8,7 +8,7 @@ Every board topic is under `mc/<board_id>/`, where `board_id` is the board's Wi-
 | Topic | QoS / retain | Payload |
 |---|---|---|
 | `status` | 1, retained | `online` on connect. The broker publishes `offline` (last will) when the board drops. |
-| `info` | 1, retained | `{"fw":"0.1.0","ip":"…","rssi":-55,"sensor":"sht40","heap":…,"min_heap":…,"reset":"power_on","up":…}` on connect and every 5 min. `reset` is the last reset reason (`panic`, `brownout`, `task_wdt`, …). |
+| `info` | 1, retained | `{"fw":"0.1.0","ip":"…","rssi":-55,"sensor":"sht40","heap":…,"min_heap":…,"max_block":…,"reset":"power_on","up":…,"stack":{"ir":…,"sensor":…,"mqtt":…,"event":…,"leds":…}}` on connect and every 5 min. `reset` is the last reset reason (`panic`, `brownout`, `task_wdt`, …). `heap` and `min_heap` are free heap now and at its lowest since boot; `max_block` is the largest single free block (a learned frame needs about 3 KB in one piece). `stack` is the least free stack, in bytes, each task has had since boot (-1 if not running). |
 | `telemetry` | 0 | `{"ok":true,"t":24.31,"rh":52.4,"up":1234}` every 15 s. `{"ok":false,"up":…}` if the SHT40 read or CRC failed. |
 | `evt/learned` | 1 | `{"id":…,"ok":true,"carrier":38000,"n":67,"symbols":"<base64>"}` or `{"id":…,"ok":false,"err":"timeout"}` |
 | `evt/ack` | 1 | `{"id":…,"ok":true}` or `{"id":…,"ok":false,"err":"tx_failed"}` |
